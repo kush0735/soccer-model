@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.0 (2026-12-02)';
+var SCRIPT_VERSION = 'v2.0.1 (2026-12-02)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -418,7 +418,7 @@ function toYmd_(v) {
   if (v instanceof Date) return Utilities.formatDate(v, TZ, 'yyyy-MM-dd');
   return String(v).slice(0, 10);
 }
-function num_(v) { if (v === '' || v === null || v === undefined) return NaN; var n = Number(v); return isFinite(n) ? n : NaN; }
+function num_(v) { if (v === '' || v === null || v === undefined || v instanceof Date) return NaN; var n = Number(v); return isFinite(n) ? n : NaN; }
 function round_(x, d) { if (!isFinite(x)) return ''; var m = Math.pow(10, d); return Math.round(x * m) / m; }
 function pct_(x) { return isFinite(x) ? x : ''; }
 function snapQuarter_(x) { return isFinite(x) ? Math.round(x * 4) / 4 : NaN; }
@@ -547,6 +547,8 @@ function readMatches_() {
   if (!sh || sh.getLastRow() < 2) return [];
   if (sh.getMaxColumns() < MATCH_HDR.length) sh.insertColumnsAfter(sh.getMaxColumns(), MATCH_HDR.length - sh.getMaxColumns());
   sh.getRange(1, 1, 1, MATCH_HDR.length).setValues([MATCH_HDR]);
+  // new numeric columns can inherit the time format of 'Kickoff UK' - force plain numbers
+  sh.getRange(2, MC['Open odds H'] + 1, sh.getLastRow() - 1, MC['Open goals A'] - MC['Open odds H'] + 1).setNumberFormat('0.0###');
   return sh.getRange(2, 1, sh.getLastRow() - 1, MATCH_HDR.length).getValues().map(function (r) {
     r[MC['Date']] = toYmd_(r[MC['Date']]); return r;
   });
@@ -1296,7 +1298,7 @@ function refreshSlate_(useOddsApi) {
     }
     // football-data snapshot (Pinnacle + Bet365) for the v2 line-move model; keep the last one if fixtures.csv dropped the game
     var fp = g.fdPin, fb = g.fdB365, dv = function (v) { return isFinite(v) && v > 1 ? round_(v, 3) : ''; };
-    if (fp && /Pinnacle/.test(fp.src)) {
+    if (fp) {
       r[GC['FD Pin H']] = dv(fp.h); r[GC['FD Pin D']] = dv(fp.d); r[GC['FD Pin A']] = dv(fp.a); r[GC['FD Pin over']] = dv(fp.ov); r[GC['FD Pin under']] = dv(fp.un);
       r[GC['FD Pin AH line']] = isFinite(fp.ahL) ? fp.ahL : ''; r[GC['FD Pin AH home']] = dv(fp.ahH); r[GC['FD Pin AH away']] = dv(fp.ahA);
     } else if (old) { for (var q3 = GC['FD Pin H']; q3 <= GC['FD Pin AH away']; q3++) r[q3] = old[q3] === undefined ? '' : old[q3]; }
@@ -3559,7 +3561,7 @@ function gameFdOdds_(g, pre) {
 
 /** Predicted closing implied goals for one game. ref = current sharp odds (fallback snapshot). Returns null if no market. */
 function v2Close_(g, lg, home, away, x, ref, rho) {
-  var snap = gameFdOdds_(g, 'FD Pin'), snapSrc = 'football-data Pinnacle';
+  var snap = gameFdOdds_(g, 'FD Pin'), snapSrc = 'football-data snapshot';
   if (!okOdds_([snap.h, snap.d, snap.a])) { snap = ref; snapSrc = 'current sharp'; }
   if (!snap || !okOdds_([snap.h, snap.d, snap.a])) return null;
   var p = devigPower_([snap.h, snap.d, snap.a]);
