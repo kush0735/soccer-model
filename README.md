@@ -104,7 +104,7 @@ Every number, including the by-league and by-season splits, is in [`reports/resu
 
 ## What to change in the Google Sheet
 
-These are in priority order. None of them have been applied; the sheet is untouched.
+These are in priority order. Items 1-3 are now applied in sheet v2.0.
 
 1. **Stop trusting the model's probabilities for value.**
    - Today the score blends 35% model with 65% Pinnacle. The data says the model's share should be ~0%.
@@ -127,6 +127,31 @@ These are in priority order. None of them have been applied; the sheet is untouc
    Leave `snapWeight` as is. This backtest can only rebuild 3-day-old Friday snapshots, not the sheet's live 14-day feed, so it can't judge that setting fairly.
 4. **Focus on totals first.** That is where line moves were most predictable and CLV was highest.
 5. **Track CLV as the main health metric** on the results tabs. It reaches significance within ~100 bets; ROI needs thousands.
+
+## v2.0 in the sheet (built from this repo)
+
+`scripts/build_v2.py` trains the version that now runs inside the sheet. It uses two small LightGBM models (303 and 92 trees, 7 leaves each) that predict how far the line moves between the open and the close: one for total goals, one for goal supremacy. They only use inputs the sheet can compute itself:
+
+- Pinnacle and Bet365 prices from football-data's `fixtures.csv`;
+- the sheet's own projection;
+- each team's last 5 and 10 open → close moves.
+
+The trees are exported to JSON (`models/v2_model.json`), and `apps_script/` evaluates them. A parity test checks that the Python export reproduces LightGBM's predictions to within 2e-6.
+
+Walk-forward results for this compact sheet version (EV ≥ 2%, test seasons):
+
+| | Bets | ROI [90% CI] | Avg CLV | Beat close |
+|---|---|---|---|---|
+| @ Bet365 | 79 | +17.5% [−15%, +56%] | +3.7% | 68% |
+| @ Bet365, EV ≥ 3% | 46 | +26.2% [−20%, +78%] | +5.4% | 80% |
+| @ best price | 759 | +9.1% [+2%, +17%] | +3.5% | 73% |
+
+How well it predicts the line move (correlation with the actual move):
+
+| Season | Totals | Supremacy |
+|---|---|---|
+| 2024-25 | 0.29 | 0.11 |
+| 2025-26 | 0.26 | 0.08 |
 
 ## Caveats
 
@@ -151,6 +176,8 @@ pytest -q tests
 | `src/socmod/bets.py` | The sheet's `scoreBet_` and pick-logging rules, settlement, CLV, bootstrap |
 | `src/socmod/features.py`, `ml.py` | ~110 pre-kickoff features; LightGBM move and outcome models |
 | `src/socmod/evaluate.py` | Log loss, encompassing tests, move regressions |
+| `src/socmod/v2.py`, `models/` | The compact line-move models that ship in the sheet |
+| `apps_script/` | The Apps Script that runs in the Google Sheet |
 | `scripts/` | Pipeline steps; `make_report.py` produces every number above |
 
 Data: [football-data.co.uk](https://www.football-data.co.uk) (Joseph Buchdahl), via a public GitHub mirror.
