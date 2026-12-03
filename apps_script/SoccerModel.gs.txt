@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.1 (2026-12-03)';
+var SCRIPT_VERSION = 'v2.2 (2026-12-03)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -1949,9 +1949,10 @@ function onOpen() {
     .addToUi();
 }
 
+var _lockSkipped = false;
 function withLock_(fn) {
   var lock = LockService.getDocumentLock();
-  if (!lock.tryLock(20000)) { log_('Skipped: another update is running.'); return; }
+  if (!lock.tryLock(20000)) { _lockSkipped = true; log_('Skipped: another update is running.'); return; }
   try { fn(); } catch (e) { log_('ERROR: ' + (e && e.stack ? e.stack : e)); throw e; } finally { lock.releaseLock(); }
 }
 
@@ -2005,6 +2006,7 @@ function runProjection_(games, R) {
   ensureSettingsRows_();
   try { migrateV2Settings_(); } catch (e) { log_('v2 settings: ' + e); }
   setOutput_('outVersion', SCRIPT_VERSION);
+  try { ensureRunTab_(); } catch (e) { log_('Run tab: ' + e); }
   _injCache = null;
   try { updateInjuries_(); } catch (e) { log_('Injuries: ' + (e && e.stack ? e.stack : e)); }
   var proj = projectGames_(games, R);
@@ -2420,6 +2422,7 @@ function drawInsightsShell_(sh) {
 function onInsightsEdit(e) {
   try {
     if (!e || !e.range) return;
+    if (handleRunEdit_(e)) return;
     var sh = e.range.getSheet();
     if (sh.getName() !== TAB.INS || e.range.getRow() !== 3 || e.range.getColumn() !== 2) return;
     _settingsCache = null;
@@ -3855,4 +3858,62 @@ function injuryAdj_() {
   });
   Object.keys(out).forEach(function (k) { out[k].att = Math.max(-0.4, out[k].att); out[k].def = Math.min(0.2, out[k].def); });
   return (_injCache = out);
+}
+/* =====================================================================
+ *  RUN TAB - phone-friendly buttons. Custom menus do not show in the Google
+ *  Sheets mobile app, but ticking a checkbox fires the installable onEdit
+ *  trigger, which runs the action and unticks the box.
+ * ===================================================================== */
+var RUN_TAB = '▶ Run';
+var RUN_ACTIONS = [
+  ['Refresh odds & picks', 'refreshOdds', 'New prices, picks and projections (about 1 min)'],
+  ['Grade results', 'gradeNow', 'Grades finished games and redraws the results tabs (about 1 min)'],
+  ['Refresh match insights', 'refreshInsights', 'Rebuilds the game selected on Match Insights'],
+  ['Run full update', 'dailyUpdate', 'History + ratings + picks, same as the 6 AM run (3-5 min)'],
+  ['Test data feeds', 'diagnoseFeeds', 'Checks every data source, results in the Log tab']
+];
+var RUN_FIRST = 5;
+
+function ensureRunTab_() {
+  var ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(RUN_TAB);
+  if (sh && sh.getRange(RUN_FIRST + RUN_ACTIONS.length - 1, 3).getValue() === RUN_ACTIONS[RUN_ACTIONS.length - 1][0]) return sh;
+  if (!sh) { sh = ss.insertSheet(RUN_TAB, 0); }
+  sh.clear(); sh.setHiddenGridlines(true);
+  [16, 44, 210, 330, 170].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.getRange(1, 2, 1, 4).merge().setValue('▶  RUN THE MODEL').setFontSize(18).setFontWeight('bold');
+  sh.getRange(2, 2, 1, 4).merge().setValue('Tick a box to run it (works in the phone app). The box unticks itself when the run starts. Everything also runs automatically: full update daily ~6 AM ET, odds and grading hourly.')
+    .setFontColor('#555555').setFontSize(10).setWrap(true);
+  sh.setRowHeight(2, 36);
+  sh.getRange(4, 2, 1, 4).setValues([['RUN', 'ACTION', 'WHAT IT DOES', 'LAST RUN']]).setFontWeight('bold').setFontSize(9).setFontColor('#ffffff').setBackground('#0f172a');
+  RUN_ACTIONS.forEach(function (a, i) {
+    var r = RUN_FIRST + i;
+    sh.getRange(r, 2).insertCheckboxes().setValue(false).setHorizontalAlignment('center');
+    sh.getRange(r, 3, 1, 2).setValues([[a[0], a[2]]]);
+    sh.getRange(r, 3).setFontWeight('bold').setFontSize(12);
+    sh.getRange(r, 4).setFontColor('#555555').setWrap(true);
+    sh.setRowHeight(r, 40);
+  });
+  sh.getRange(4, 2, RUN_ACTIONS.length + 1, 4).setVerticalAlignment('middle').setBorder(true, true, true, true, false, true, '#e2e8f0', SpreadsheetApp.BorderStyle.SOLID);
+  return sh;
+}
+
+/** Called from onInsightsEdit (installable trigger). Returns true if it handled the edit. */
+function handleRunEdit_(e) {
+  var sh = e.range.getSheet();
+  if (sh.getName() !== RUN_TAB || e.range.getColumn() !== 2) return false;
+  var i = e.range.getRow() - RUN_FIRST;
+  if (i < 0 || i >= RUN_ACTIONS.length || e.range.getValue() !== true) return true;
+  var a = RUN_ACTIONS[i], st = sh.getRange(e.range.getRow(), 5);
+  e.range.setValue(false);
+  st.setValue('Running... ' + nowStr_()).setFontColor('#b45309');
+  SpreadsheetApp.flush();
+  var fns = { refreshOdds: refreshOdds, gradeNow: gradeNow, refreshInsights: refreshInsights, dailyUpdate: dailyUpdate, diagnoseFeeds: diagnoseFeeds };
+  _lockSkipped = false;
+  try {
+    fns[a[1]]();
+    if (_lockSkipped) st.setValue('⏳ Another update was running - tick again in a minute').setFontColor('#b45309');
+    else st.setValue('✅ Done ' + nowStr_()).setFontColor('#15803d');
+  }
+  catch (err) { st.setValue('❌ ' + String(err).slice(0, 120)).setFontColor('#b91c1c'); log_(a[0] + ' (Run tab): ' + (err && err.stack ? err.stack : err)); }
+  return true;
 }
