@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.2.2 (2026-12-04)';
+var SCRIPT_VERSION = 'v2.2.3 (2026-12-04)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -1937,6 +1937,13 @@ function closeFair_(r, m, home) {
     var z = devigProp_([ah, aa]);
     if (side === 'home' && L === line) return z[0];
     if (side === 'away' && -L === line) return z[1];
+  }
+  // different line from the close: price it from the closing market's implied goals (Dixon-Coles grid)
+  var ih = num_(m[MC['Implied goals H']]), ia = num_(m[MC['Implied goals A']]);
+  if ((mk === 'Spread' || mk === 'Total') && ih > 0 && ia > 0 && isFinite(line)) {
+    var M = scoreMatrix_(ih, ia, S_('rho')), wl, sh;
+    if (mk === 'Total') { wl = winLose_(M, 'T', line); sh = shareWL_(wl); return side === 'over' ? sh : 1 - sh; }
+    wl = winLose_(M, 'M', side === 'home' ? line : -line); sh = shareWL_(wl); return side === 'home' ? sh : 1 - sh;
   }
   return NaN;
 }
