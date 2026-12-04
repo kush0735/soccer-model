@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.2.3 (2026-12-04)';
+var SCRIPT_VERSION = 'v2.3 (2026-12-04)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -90,7 +90,8 @@ var SETTINGS_DEF = [
   ['geminiModel', 'Gemini model', 'gemini-flash-latest', 'Model name for the AI summary. Also tried automatically: gemini-3.8-flash, gemini-3.5-flash-lite, gemini-flash-lite-latest.'],
   ['geminiNews', 'AI summary: search the web for team news (Y/N)', 'Y', 'Lets Gemini look up injuries and suspensions with Google Search. N = summary from the sheet data only.'],
   ['oddsApiKey', 'The Odds API key (recommended)', '', 'Free key from the-odds-api.com. Adds DraftKings/FanDuel/BetMGM prices and live Pinnacle lines. ~15 credits per pull.'],
-  ['oddsApiPulls', 'Odds API pulls per day', 1, 'Free plan = 500 credits/month. 1 pull/day uses ~450. Extra pulls run before the first kickoffs of the day.'],
+  ['oddsApiPulls', 'Odds API pulls per day', 1, '0 = never call the Odds API. Any other number = automatic: 3 credits per league, pulled at 6 AM for leagues playing in the next 36 h and again 1-2 h before each kickoff, with a reserve so the free 500 credits/month last.'],
+  ['myBooks', 'Books you can bet', 'draftkings,fanduel,betmgm', 'Odds API keys, comma separated (up to 9, same credit cost): draftkings, fanduel, betmgm, williamhill_us (Caesars), espnbet, fanatics, betrivers, ballybet, hardrockbet. The best price across them is used.'],
   ['#', 'Script output (do not edit)']
 ];
 var OUTPUT_KEYS = [
@@ -1106,8 +1107,14 @@ var GAME_HDR = ['#', 'League', 'Kickoff (ET)', 'Home', 'Away', 'Book Home', 'Boo
   'FD B365 H', 'FD B365 D', 'FD B365 A', 'FD B365 over', 'FD B365 under'];
 var GC = {}; GAME_HDR.forEach(function (h, i) { GC[h] = i; });
 var GAMES_FIRST_ROW = 4;
+var BOOK_NAMES = { draftkings: 'DraftKings', fanduel: 'FanDuel', betmgm: 'BetMGM', williamhill_us: 'Caesars', espnbet: 'ESPN BET', fanatics: 'Fanatics',
+  betrivers: 'BetRivers', ballybet: 'Bally Bet', hardrockbet: 'Hard Rock', betonlineag: 'BetOnline', bovada: 'Bovada', lowvig: 'LowVig' };
+/** The books you can bet at (Settings "Books you can bet"); up to 9 + Pinnacle cost the same credits. */
+function usBooks_() {
+  var v = String(S_('myBooks') || 'draftkings,fanduel,betmgm').toLowerCase().split(/[\s,]+/).filter(function (k) { return BOOK_NAMES[k]; });
+  return v.length ? v.slice(0, 9) : ['draftkings', 'fanduel', 'betmgm'];
+}
 var US_BOOKS = ['draftkings', 'fanduel', 'betmgm'];
-var BOOK_NAMES = { draftkings: 'DraftKings', fanduel: 'FanDuel', betmgm: 'BetMGM' };
 
 function am_(dec) { return isFinite(dec) ? decToAm_(dec) : ''; }
 function gameKey_(lgCode, kickoff, home, away) { return lgCode + '|' + Utilities.formatDate(kickoff, 'Europe/London', 'yyyy-MM-dd') + '|' + home + '|' + away; }
@@ -1177,40 +1184,62 @@ function oddsApiPartial_(b, hRaw, aRaw, src) {
 
 /** The Odds API (free key). One call per league: 3 markets x 1 region-equivalent = 3 credits. */
 function oddsApiGames_(leagues, knownByLg) {
-  var key = String(S_('oddsApiKey') || '').trim(), out = [];
-  if (!key) return { games: out, msg: 'no key' };
-  var books = US_BOOKS.concat(['pinnacle']).join(',');
+  var key = String(S_('oddsApiKey') || '').trim(), out = [], diag = {};
+  if (!key || !leagues.length) return { games: out, msg: key ? 'no leagues due' : 'no key' };
+  var books = usBooks_().join(',');
   var reqs = leagues.map(function (lg) {
-    return { url: 'https://api.the-odds-api.com/v4/sports/' + lg.oddsApi + '/odds?apiKey=' + encodeURIComponent(key) + '&bookmakers=' + books + '&markets=h2h,totals,spreads&oddsFormat=decimal' };
+    return { url: 'https://api.the-odds-api.com/v4/sports/' + lg.oddsApi + '/odds?apiKey=' + encodeURIComponent(key) + '&bookmakers=' + books + ',pinnacle&markets=h2h,totals,spreads&oddsFormat=decimal', muteHttpExceptions: true };
   });
-  var resp = fetchAllSafe_(reqs), errs = [];
+  var resp; try { resp = UrlFetchApp.fetchAll(reqs); } catch (e) { return { games: out, msg: 'request failed: ' + e }; }
+  var errs = [], remaining = NaN;
   resp.forEach(function (r, i) {
-    var lg = leagues[i];
-    if (!r.ok) { errs.push(lg.code + ' HTTP ' + r.code); return; }
-    var js; try { js = JSON.parse(r.text); } catch (e) { return; }
+    var lg = leagues[i], code = r.getResponseCode(), hd = r.getAllHeaders(), rem = Number(hd['x-requests-remaining'] || hd['X-Requests-Remaining']);
+    if (isFinite(rem)) remaining = isFinite(remaining) ? Math.min(remaining, rem) : rem;
+    if (code !== 200) { errs.push(lg.code + ' HTTP ' + code); return; }
+    var js; try { js = JSON.parse(r.getContentText()); } catch (e) { return; }
     js.forEach(function (ev) {
       var hRaw = ev.home_team, aRaw = ev.away_team;
       var bks = ev.bookmakers || [], pin = bks.filter(function (b) { return b.key === 'pinnacle'; })[0];
-      // US book prices market by market: DraftKings first, then FanDuel, then BetMGM (DK often posts only the moneyline)
-      var book = null, used = {};
-      US_BOOKS.forEach(function (bk) {
-        var b = bks.filter(function (x) { return x.key === bk; })[0]; if (!b) return;
-        var o = oddsApiBook_(b, hRaw, aRaw, BOOK_NAMES[bk]) || oddsApiPartial_(b, hRaw, aRaw, BOOK_NAMES[bk]);
-        if (!o) return;
-        if (!book) { book = emptyOdds_(); book.src = ''; book.srcH = book.srcT = book.srcS = ''; }
-        if (!okOdds_([book.h, book.d, book.a]) && okOdds_([o.h, o.d, o.a])) { book.h = o.h; book.d = o.d; book.a = o.a; book.srcH = BOOK_NAMES[bk]; used[BOOK_NAMES[bk]] = 1; }
-        if (!isFinite(book.ouL) && isFinite(o.ouL)) { book.ouL = o.ouL; book.ov = o.ov; book.un = o.un; book.srcT = BOOK_NAMES[bk]; used[BOOK_NAMES[bk]] = 1; }
-        if (!isFinite(book.ahL) && isFinite(o.ahL)) { book.ahL = o.ahL; book.ahH = o.ahH; book.ahA = o.ahA; book.srcS = BOOK_NAMES[bk]; used[BOOK_NAMES[bk]] = 1; }
-      });
-      if (book) {
-        book.src = [book.srcH || '-', book.srcS || '-', book.srcT || '-'].join(' / ') + ' (Odds API)';
-        if (!okOdds_([book.h, book.d, book.a]) && !isFinite(book.ouL) && !isFinite(book.ahL)) book = null;
-      }
+      var book = bestPrice_(bks, hRaw, aRaw, books.split(','), diag);
       out.push({ lg: lg, ko: new Date(ev.commence_time), home: canon_(hRaw, lg.code, knownByLg[lg.code]), away: canon_(aRaw, lg.code, knownByLg[lg.code]),
         sharp: pin ? oddsApiBook_(pin, hRaw, aRaw, 'Pinnacle (Odds API)') : null, book: book });
     });
   });
-  return { games: out, msg: out.length + ' games' + (errs.length ? ' (errors: ' + errs.join(', ') + ')' : '') };
+  if (isFinite(remaining)) PropertiesService.getDocumentProperties().setProperty('ODDS_REMAINING', String(remaining));
+  var dg = Object.keys(diag).map(function (k) { return k + ' ' + diag[k].h + '/' + diag[k].s + '/' + diag[k].t; }).join(', ');
+  return { games: out, msg: out.length + ' games (' + leagues.map(function (l) { return l.code; }).join('/') + ', ' + (3 * leagues.length) + ' credits' +
+    (isFinite(remaining) ? ', ' + remaining + ' left this month' : '') + ')' + (dg ? ' | games priced per book (ML/spread/total): ' + dg : '') + (errs.length ? ' (errors: ' + errs.join(', ') + ')' : '') };
+}
+
+/** Line shopping: best price for every outcome across your books (same line only). Source per outcome is kept
+ *  as "BookH|BookD|BookA / BookHome|BookAway / BookOver|BookUnder". */
+function bestPrice_(bks, hRaw, aRaw, myBooks, diag) {
+  var per = [];
+  myBooks.forEach(function (bk) {
+    if (bk === 'pinnacle') return;
+    var b = bks.filter(function (x) { return x.key === bk; })[0]; if (!b) return;
+    var o = oddsApiBook_(b, hRaw, aRaw, BOOK_NAMES[bk]) || oddsApiPartial_(b, hRaw, aRaw, BOOK_NAMES[bk]); if (!o) return;
+    per.push(o);
+    var d = diag[BOOK_NAMES[bk]] = diag[BOOK_NAMES[bk]] || { h: 0, s: 0, t: 0 };
+    if (okOdds_([o.h, o.d, o.a])) d.h++; if (isFinite(o.ahL)) d.s++; if (isFinite(o.ouL)) d.t++;
+  });
+  if (!per.length) return null;
+  var book = emptyOdds_(), src = { h: '', d: '', a: '', ahH: '', ahA: '', ov: '', un: '' };
+  var best = function (list, key) { list.forEach(function (o) { if (isFinite(o[key]) && o[key] > 1 && !(book[key] >= o[key])) { book[key] = o[key]; src[key] = o.src; } }); };
+  var full = per.filter(function (o) { return okOdds_([o.h, o.d, o.a]); });
+  best(full, 'h'); best(full, 'd'); best(full, 'a');
+  var line = function (key) { var v = per.map(function (o) { return o[key]; }).filter(isFinite); return v.length ? mode_(v) : NaN; };
+  var L = line('ahL'); if (isFinite(L)) { book.ahL = L; var sp = per.filter(function (o) { return o.ahL === L; }); best(sp, 'ahH'); best(sp, 'ahA'); }
+  var T = line('ouL'); if (isFinite(T)) { book.ouL = T; var tp = per.filter(function (o) { return o.ouL === T; }); best(tp, 'ov'); best(tp, 'un'); }
+  if (!okOdds_([book.ahH, book.ahA])) { book.ahL = book.ahH = book.ahA = NaN; }
+  if (!okOdds_([book.ov, book.un])) { book.ouL = book.ov = book.un = NaN; }
+  if (!okOdds_([book.h, book.d, book.a]) && !isFinite(book.ouL) && !isFinite(book.ahL)) return null;
+  var j = function (a) { return a.every(function (x) { return x === a[0]; }) ? a[0] : a.join('|'); };
+  book.srcH = okOdds_([book.h, book.d, book.a]) ? j([src.h, src.d, src.a]) : '-';
+  book.srcS = isFinite(book.ahL) ? j([src.ahH, src.ahA]) : '-';
+  book.srcT = isFinite(book.ouL) ? j([src.ov, src.un]) : '-';
+  book.src = [book.srcH, book.srcS, book.srcT].join(' / ') + ' (Odds API)';
+  return book;
 }
 
 function espnBlocked_() {
@@ -1219,7 +1248,8 @@ function espnBlocked_() {
 }
 
 /** Rebuild the Games tab. useOddsApi = true on the daily run (keeps the free-key credit use to ~15/day). */
-function refreshSlate_(useOddsApi) {
+function refreshSlate_(pullCodes) {
+  pullCodes = pullCodes || []; var pulled = {}; pullCodes.forEach(function (c) { pulled[c] = 1; }); var useOddsApi = pullCodes.length > 0;
   var leagues = activeLeagues_(), days = Math.max(0, Math.round(S_('daysAhead')));
   var rows = readMatches_(), knownByLg = {};
   leagues.forEach(function (lg) { knownByLg[lg.code] = knownTeams_(rows, lg.code); });
@@ -1244,9 +1274,10 @@ function refreshSlate_(useOddsApi) {
   // 2. The Odds API (daily run, or keep the last pull's prices)
   var oldGames = readGames_(), oldByKey = {};
   oldGames.forEach(function (g) { oldByKey[String(g[GC['Event ID']])] = g; });
-  if (!useOddsApi) {
-    // hourly runs: keep games that came from the last Odds API pull even if football-data has not listed them yet
+  {
+    // leagues not pulled this run: keep the games and prices from their last Odds API pull
     oldGames.forEach(function (g) {
+      if (pulled[String(g[GC['League']])]) return;
       if (!g[GC['Event ID']] || !/Odds API/.test(String(g[GC['Book source']]) + String(g[GC['Sharp source']]))) return;
       var lg = leagueBy_('code', String(g[GC['League']])), ko = new Date(g[GC['Kickoff ISO']]);
       if (!lg || !isFinite(ko.getTime())) return;
@@ -1257,7 +1288,8 @@ function refreshSlate_(useOddsApi) {
     });
   }
   if (useOddsApi) {
-    var api = oddsApiGames_(leagues, knownByLg);
+    var api = oddsApiGames_(leagues.filter(function (l) { return pulled[l.code]; }), knownByLg);
+    if (api.games.length) { var pp = PropertiesService.getDocumentProperties(); pullCodes.forEach(function (c) { pp.setProperty('ODDS_PULLED_' + c, String(Date.now())); }); }
     api.games.forEach(function (x) { add('Odds API', x, true); });
     snapSrc = snapSrc.concat(api.games);
     notes.push('Odds API ' + api.msg);
@@ -1283,7 +1315,7 @@ function refreshSlate_(useOddsApi) {
     r[GC['#']] = i + 1; r[GC['League']] = g.lg.code; r[GC['Kickoff (ET)']] = kickoffStr_(g.ko); r[GC['Home']] = g.home; r[GC['Away']] = g.away;
     var b = g.book, s = g.sharp;
     // hourly runs: keep the last Odds API prices if this run did not call it
-    var keepOld = !useOddsApi && old && /Odds API|ESPN/.test(String(old[GC['Book source']])) && !(b && /ESPN/.test(b.src));
+    var keepOld = !pulled[g.lg.code] && old && /Odds API|ESPN/.test(String(old[GC['Book source']])) && !(b && /ESPN/.test(b.src));
     if (keepOld) { for (var q = GC['Book Home']; q <= GC['Book under']; q++) r[q] = old[q]; r[GC['Book source']] = old[GC['Book source']]; r[GC['Lines updated']] = old[GC['Lines updated']]; }
     else if (b) {
       r[GC['Book Home']] = am_(b.h); r[GC['Book Draw']] = am_(b.d); r[GC['Book Away']] = am_(b.a);
@@ -1291,7 +1323,7 @@ function refreshSlate_(useOddsApi) {
       r[GC['Book total']] = isFinite(b.ouL) ? b.ouL : ''; r[GC['Book over']] = am_(b.ov); r[GC['Book under']] = am_(b.un);
       r[GC['Book source']] = b.src; r[GC['Lines updated']] = nowStr_();
     }
-    var keepOldSharp = !useOddsApi && old && /Odds API/.test(String(old[GC['Sharp source']]));
+    var keepOldSharp = !pulled[g.lg.code] && old && /Odds API/.test(String(old[GC['Sharp source']]));
     if (keepOldSharp) { for (var q2 = GC['Sharp Home']; q2 <= GC['Sharp source']; q2++) r[q2] = old[q2]; }
     else if (s) {
       r[GC['Sharp Home']] = am_(s.h); r[GC['Sharp Draw']] = am_(s.d); r[GC['Sharp Away']] = am_(s.a);
@@ -1341,6 +1373,8 @@ var PROJ_HDR = ['League', 'Kickoff (ET)', 'Home', 'Away', 'Proj goals H', 'Proj 
 var PC = {}; PROJ_HDR.forEach(function (h, i) { PC[h] = i; });
 
 /** Book source looks like 'DraftKings / FanDuel / BetMGM (Odds API)' (moneyline / spread / total) or 'Bet365 (football-data)'. */
+/** Book name for one outcome when the source lists one book per outcome ("DraftKings|FanDuel|DraftKings"). */
+function srcPick_(part, k) { var a = String(part || '').split('|'); return a.length > 1 ? (a[k] || a[0]) : String(part || ''); }
 function bookPart_(src, i) {
   var s = String(src || 'Book').replace(/ \(.*\)$/, ''), parts = s.split(' / ');
   return parts.length === 3 ? parts[i] : s;
@@ -1439,7 +1473,7 @@ function projectGames_(games, R) {
     if (okOdds_([px.h, px.d, px.a])) {
       [['ML', home + ' ML', p[0], nv[0], px.h, 0], ['ML', 'Draw', p[1], nv[1], px.d, 1], ['ML', away + ' ML', p[2], nv[2], px.a, 2]].forEach(function (b) {
         var s = pc3 ? scoreV2_(pc3[b[5]], b[3], b[4], 0, cfg) : scoreBet_(b[2], b[3], b[4], 0, rel, cfg);
-        if (s) { s.market = b[0]; s.pick = b[1]; s.line = ''; s.side = b[1]; bets.push(s); }
+        if (s) { s.market = b[0]; s.pick = b[1]; s.line = ''; s.side = b[1]; s.book = px === dk ? srcPick_(dk.src, b[5]) : 'Sharp'; bets.push(s); }
       });
     }
     var spx = okOdds_([dk.ahH, dk.ahA]) && isFinite(dk.ahL) ? dk : sh;
@@ -1448,7 +1482,7 @@ function projectGames_(games, R) {
       if (V) { var tw = two('M', L, smk); sH = scoreV2_(tw.p, smk, spx.ahH, tw.push, cfg); sA = scoreV2_(1 - tw.p, isFinite(smk) ? 1 - smk : NaN, spx.ahA, tw.push, cfg); }
       else { sH = scoreBet_(sm, smk, spx.ahH, wl[2], rel, cfg); sA = scoreBet_(1 - sm, isFinite(smk) ? 1 - smk : NaN, spx.ahA, wl[2], rel, cfg); }
       var sBook = spx === dk ? dk.srcS : 'Sharp';
-      if (sH) sH.book = sBook; if (sA) sA.book = sBook;
+      if (sH) sH.book = srcPick_(sBook, 0); if (sA) sA.book = srcPick_(sBook, 1);
       if (sH) { sH.market = 'Spread'; sH.pick = home + ' ' + fmtLine_(L); sH.line = L; sH.side = 'home'; bets.push(sH); }
       if (sA) { sA.market = 'Spread'; sA.pick = away + ' ' + fmtLine_(-L); sA.line = -L; sA.side = 'away'; bets.push(sA); }
     }
@@ -1458,7 +1492,7 @@ function projectGames_(games, R) {
       if (V) { var tt = two('T', T, smo); sO = scoreV2_(tt.p, smo, tpx.ov, tt.push, cfg); sU = scoreV2_(1 - tt.p, isFinite(smo) ? 1 - smo : NaN, tpx.un, tt.push, cfg); }
       else { sO = scoreBet_(so, smo, tpx.ov, wt[2], rel, cfg); sU = scoreBet_(1 - so, isFinite(smo) ? 1 - smo : NaN, tpx.un, wt[2], rel, cfg); }
       var tBook = tpx === dk ? dk.srcT : 'Sharp';
-      if (sO) sO.book = tBook; if (sU) sU.book = tBook;
+      if (sO) sO.book = srcPick_(tBook, 0); if (sU) sU.book = srcPick_(tBook, 1);
       if (sO) { sO.market = 'Total'; sO.pick = 'Over ' + T; sO.line = T; sO.side = 'over'; bets.push(sO); }
       if (sU) { sU.market = 'Total'; sU.pick = 'Under ' + T; sU.line = T; sU.side = 'under'; bets.push(sU); }
     }
@@ -1953,7 +1987,7 @@ function closeFair_(r, m, home) {
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('⚽')
     .addItem('Run full update (data + ratings + picks)', 'dailyUpdate')
-    .addItem('Refresh odds & picks', 'refreshOdds')
+    .addItem('Refresh odds & picks', 'refreshOddsNow')
     .addItem('Refresh match insights', 'refreshInsights')
     .addItem('Grade results', 'gradeNow')
     .addItem('Test data feeds (writes to Log)', 'diagnoseFeeds')
@@ -1976,7 +2010,7 @@ function dailyUpdate() {
   withLock_(function () {
     _settingsCache = null;
     var rows = updateHistory_();
-    var games = refreshSlate_(true); countOddsPull_();   // stores upcoming-game prices first
+    var games = refreshSlate_(planOddsPulls_('daily'));   // stores upcoming-game prices first
     var R = updateRatings_(rows);
     runProjection_(games, R);
     gradeResults_();
@@ -1989,29 +2023,46 @@ function refreshOdds() {
     _settingsCache = null;
     var R = loadRatings_();
     if (!Object.keys(R).length) { log_('No ratings yet - run the full update first.'); return; }
-    var extra = wantExtraPull_();
-    var games = refreshSlate_(extra); if (extra) countOddsPull_();
+    var plan = planOddsPulls_(manualRefresh_ ? 'manual' : 'hourly');
+    var games = refreshSlate_(plan);
     runProjection_(games, R);
     gradeResults_();
     renderResults_();
-    if (!extra) setOutput_('outOdds', 'Hourly refresh (football-data prices; Odds API prices kept from last pull) ' + nowStr_());
+    if (!plan.length) setOutput_('outOdds', 'Hourly refresh: no league due for new US-book prices (pulls run ~1-2 h before kickoffs). ' + oddsBudgetNote_() + '  ' + nowStr_());
   });
 }
-function pullKey_() { return 'ODDS_PULLS_' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd'); }
-function countOddsPull_() {
-  if (!String(S_('oddsApiKey') || '').trim()) return;
-  var p = PropertiesService.getDocumentProperties(), k = pullKey_();
-  p.setProperty(k, String(Number(p.getProperty(k) || 0) + 1)); p.setProperty('ODDS_LAST_PULL', String(Date.now()));
+/* ---------- Odds API budget (free = 500 credits/month, 3 credits per league pull) ----------
+ * daily (6 AM): leagues with a game in the next 36 h.
+ * hourly: leagues with a kickoff 45-150 min away that were not pulled in the last 100 min
+ *         -> fresh DraftKings/FanDuel/BetMGM prices shortly before kickoff, when they lag Pinnacle most.
+ * manual "Refresh odds & picks": leagues with a game in the next 24 h not pulled in the last 30 min.
+ * A reserve is kept so the month never runs dry: about 6 credits per day left in the month. */
+var manualRefresh_ = false;
+function planOddsPulls_(mode) {
+  if (!String(S_('oddsApiKey') || '').trim() || +S_('oddsApiPulls') === 0) return [];
+  var p = PropertiesService.getDocumentProperties(), now = Date.now(), due = {};
+  readGames_().forEach(function (g) {
+    var lg = String(g[GC['League']]), dt = new Date(g[GC['Kickoff ISO']]).getTime() - now;
+    if (!isFinite(dt) || dt < 0) return;
+    var last = +(p.getProperty('ODDS_PULLED_' + lg) || 0), since = now - last;
+    if (mode === 'daily' && dt < 36 * 3600e3 && since > 6 * 3600e3) due[lg] = 1;
+    if (mode === 'hourly' && dt > 45 * 60e3 && dt < 150 * 60e3 && since > 100 * 60e3) due[lg] = 1;
+    if (mode === 'manual' && dt < 24 * 3600e3 && since > 30 * 60e3) due[lg] = 1;
+  });
+  if (mode === 'daily' && !readGames_().length) activeLeagues_().forEach(function (l) { due[l.code] = 1; });   // empty slate: load everything once
+  var codes = activeLeagues_().map(function (l) { return l.code; }).filter(function (c) { return due[c]; });
+  var rem = Number(p.getProperty('ODDS_REMAINING')), d = new Date(), daysLeft = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate() + 1;
+  if (isFinite(rem)) {
+    var reserve = mode === 'daily' ? 0 : 6 * daysLeft;
+    while (codes.length && rem - 3 * codes.length < reserve) codes.pop();
+  }
+  return codes;
 }
-/** Extra Odds API pull on the hourly run: only if allowed, >3 h since the last pull, and a game starts within 2 h. */
-function wantExtraPull_() {
-  if (!String(S_('oddsApiKey') || '').trim()) return false;
-  var p = PropertiesService.getDocumentProperties(), done = Number(p.getProperty(pullKey_()) || 0);
-  if (done >= S_('oddsApiPulls')) return false;
-  if (Date.now() - Number(p.getProperty('ODDS_LAST_PULL') || 0) < 3 * 3600e3) return false;
-  var soon = readGames_().some(function (g) { var t = new Date(g[GC['Kickoff ISO']]).getTime(); return t > Date.now() && t - Date.now() < 2 * 3600e3; });
-  return soon;
+function oddsBudgetNote_() {
+  var rem = PropertiesService.getDocumentProperties().getProperty('ODDS_REMAINING');
+  return rem ? 'Odds API credits left this month: ' + rem + '.' : '';
 }
+function refreshOddsNow() { manualRefresh_ = true; refreshOdds(); }
 function gradeNow() { withLock_(function () { _settingsCache = null; migrateLogs_(); try { updateHistory_(); } catch (e) { log_('History refresh before grading failed: ' + e); } gradeResults_({ liveScores: true }); renderResults_(); }); }
 function rebuildHistory() {
   withLock_(function () { _settingsCache = null; var rows = updateHistory_({ rebuild: true }); updateRatings_(rows); });
