@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.3.1 (2026-12-04)';
+var SCRIPT_VERSION = 'v2.4 (2026-12-04)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -3764,7 +3764,7 @@ var V2_MODEL = {"mv_tot":{"trees":[[14,0.02603027756262977,1,0,[24,28.5000000000
  *   Caps: own goals -0.40, opponent goals +0.20 per team. Scaled by "Injury effect size".
  *   These sizes are a heuristic: there is no free historical injury data to backtest them.
  * ===================================================================== */
-var INJ_HDR = ['League', 'Team', 'Player', 'Pos', 'Status', 'Chance to play', 'News', 'News date', 'Minutes share', 'Attack share', 'Weight',
+var INJ_HDR = ['League', 'Team', 'Player', 'Pos', 'Status', 'Chance to play', 'News', 'News date', 'Usual minutes', 'xG+xA /90 or attack share', 'Minutes lost',
   'Own goals effect', 'Opponent goals effect', 'Source'];
 var AF_LEAGUE = { BUN: 78, SA: 135, L1: 61, LL: 140, EPL: 39 };
 
@@ -3778,7 +3778,7 @@ function updateInjuries_() {
   activeLeagues_().forEach(function (lg) { known[lg.code] = knownTeams_(mrows, lg.code); });
   var cur = currentSeason_(), props = PropertiesService.getDocumentProperties();
   if (known.EPL) {
-    try { var e = fplInjuries_(known.EPL); rows = rows.concat(e.rows); notes.push(e.note); } catch (err) { notes.push('EPL: ' + err); }
+    try { var e = fplLineup_(known.EPL); rows = rows.concat(e.rows); notes.push(e.note); } catch (err) { notes.push('EPL: ' + err); }
   }
   var key = String(S_('apiFootballKey') || '').trim(), others = ['BUN', 'SA', 'L1', 'LL'].filter(function (c) { return known[c]; });
   var afBlocked = props.getProperty('AF_NO_SEASON') === String(cur);
@@ -3802,37 +3802,6 @@ function updateInjuries_() {
   if (others.length && (!key || afBlocked)) notes.push(others.join('/') + ': no free injury source for the current season');
   writeInjuries_(rows, notes);
   log_('Injuries: ' + rows.filter(function (r) { return r[10] > 0; }).length + ' counted absences. ' + notes.join(' | '));
-}
-
-function fplInjuries_(knownEpl) {
-  var r = fetchAllSafe_([{ url: 'https://fantasy.premierleague.com/api/bootstrap-static/', headers: BROWSER_HDR }])[0];
-  if (!r.ok) throw 'FPL feed HTTP ' + r.code;
-  var js = JSON.parse(r.text), team = {}, played = 0, now = Date.now();
-  js.teams.forEach(function (t) { team[t.id] = canon_(t.name, 'EPL', knownEpl); });
-  js.events.forEach(function (e) { if (e.finished) played++; });
-  played = Math.max(1, played);
-  var tot = {};
-  js.elements.forEach(function (p) {
-    var t = team[p.team], c = (+p.expected_goals || 0) + 0.5 * (+p.expected_assists || 0);
-    tot[t] = tot[t] || { c: 0, xg: 0 }; tot[t].c += c; tot[t].xg += (+p.expected_goals || 0);
-  });
-  var out = [];
-  js.elements.forEach(function (p) {
-    var st = p.status, ch = p.chance_of_playing_next_round;
-    if (st === 'a' && (ch === null || ch === undefined || ch >= 100)) return;
-    var pOut = (ch === null || ch === undefined) ? (st === 'd' ? 0.5 : 1) : 1 - ch / 100;
-    if (pOut <= 0) return;
-    var t = team[p.team], m = Math.min(1, (+p.minutes || 0) / (played * 90));
-    var c = (+p.expected_goals || 0) + 0.5 * (+p.expected_assists || 0), share = tot[t] && tot[t].c > 0 ? c / tot[t].c : 0;
-    var days = p.news_added ? (now - new Date(p.news_added).getTime()) / 864e5 : NaN;
-    var w = m >= 0.25 ? newness_(days) * pOut : 0;
-    var att = -(tot[t] ? tot[t].xg / played : 1.3) * share * 0.30 * w;
-    var def = m >= 0.6 ? (p.element_type === 1 ? 0.08 : p.element_type === 2 ? 0.03 : 0) * w : 0;
-    out.push(['EPL', t, p.web_name, ['', 'GK', 'DEF', 'MID', 'FWD'][p.element_type] || '', { i: 'Injured', s: 'Suspended', u: 'Unavailable', n: 'Not in squad', d: 'Doubtful', a: 'Available' }[st] || st,
-      (ch === null || ch === undefined) ? (st === 'd' ? '50%?' : '0%') : ch + '%', p.news || '', p.news_added ? Utilities.formatDate(new Date(p.news_added), TZ, 'yyyy-MM-dd') : '',
-      round_(m, 2), round_(share, 3), round_(w, 2), round_(att, 3), round_(def, 3), 'Fantasy Premier League']);
-  });
-  return { rows: out, note: 'EPL: ' + out.length + ' flagged players (FPL, ' + played + ' gameweeks)' };
 }
 
 function afGet_(key, path) {
@@ -3894,17 +3863,18 @@ function afInjuries_(key, codes, known, mrows, season) {
 }
 
 function writeInjuries_(rows, notes) {
+  rows = rows.filter(function (r) { return !(r[13] === 'FPL expected lineup' && !(num_(r[8]) >= 0.05)); });
   var ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(TAB.INJ) || ss.insertSheet(TAB.INJ);
   rows.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : (a[11] - b[11]) || (a[1] < b[1] ? -1 : 1); });
   sh.clear();
   sh.getRange(1, 1).setValue('🩹  INJURY REPORT').setFontSize(16).setFontWeight('bold');
-  sh.getRange(2, 1).setValue('Updated ' + nowStr_() + '  ·  ' + notes.join('  ·  ') + '  ·  "Own goals effect" lowers the team\'s projected goals, "Opponent goals effect" raises the opponent\'s. Weight = chance he misses x how new the news is (older absences are already in the ratings).')
+  sh.getRange(2, 1).setValue('Updated ' + nowStr_() + '  ·  ' + notes.join('  ·  ') + '  ·  Usual minutes = share of the last 5 games he played (what the ratings already assume). Minutes lost = usual minutes x chance he misses. "Own goals effect" lowers his team\'s projected goals; "Opponent goals effect" raises the opponent\'s. Players with no recent minutes are hidden (already priced in).')
     .setFontColor('#666666').setFontSize(9);
   headerRow_(sh, 4, INJ_HDR, '#b91c1c');
   if (rows.length) {
     sh.getRange(5, 1, rows.length, INJ_HDR.length).setValues(rows);
     sh.getRange(5, 12, rows.length, 2).setNumberFormat('+0.00;-0.00;0.00');
-    sh.getRange(5, 9, rows.length, 2).setNumberFormat('0%');
+    sh.getRange(5, 9, rows.length, 1).setNumberFormat('0%'); sh.getRange(5, 11, rows.length, 1).setNumberFormat('0%');
   }
   sh.setFrozenRows(4);
   [50, 130, 140, 45, 95, 70, 300, 90, 70, 70, 55, 80, 90, 140].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
@@ -3920,9 +3890,65 @@ function injuryAdj_() {
   sh.getRange(5, 1, sh.getLastRow() - 4, INJ_HDR.length).getValues().forEach(function (r) {
     var k = r[0] + '|' + r[1], o = out[k] = out[k] || { att: 0, def: 0, list: [] };
     o.att += (num_(r[11]) || 0) * scale; o.def += (num_(r[12]) || 0) * scale;
-    if (num_(r[10]) > 0) o.list.push(r[2] + (r[3] ? ' (' + r[3] + ')' : '') + ' - ' + r[4] + (r[6] ? ': ' + String(r[6]).slice(0, 60) : ''));
+    if (num_(r[10]) > 0.05) o.list.push(r[2] + (r[3] ? ' (' + r[3] + ')' : '') + ' - ' + r[4] + (r[6] ? ': ' + String(r[6]).slice(0, 60) : ''));
   });
   Object.keys(out).forEach(function (k) { out[k].att = Math.max(-0.4, out[k].att); out[k].def = Math.min(0.2, out[k].def); });
   return (_injCache = out);
 }
 
+
+/* ---------- EPL expected lineup (Fantasy Premier League feed) ----------
+ * Usual XI  = each player's share of minutes over the last 5 gameweeks (recent games weigh more),
+ *             i.e. the lineup the team ratings have been seeing.
+ * Expected  = usual minutes x chance he plays (FPL status / chance of playing).
+ * Attack    = minutes he is expected to lose x (his xG + 0.5 xA per 90 - a replacement at his position),
+ *             scaled so the usual XI adds up to the team's real xG per game, x 0.6 because teammates take
+ *             over part of his shots. Keeper / defender losses raise the opponent's goals.
+ * Long absences need no special handling: a player out for weeks already has ~0 usual minutes. */
+function fplLineup_(knownEpl) {
+  var r = fetchAllSafe_([{ url: 'https://fantasy.premierleague.com/api/bootstrap-static/', headers: BROWSER_HDR }])[0];
+  if (!r.ok) throw 'FPL feed HTTP ' + r.code;
+  var js = JSON.parse(r.text), team = {}, played = 0;
+  js.teams.forEach(function (t) { team[t.id] = canon_(t.name, 'EPL', knownEpl); });
+  var done = js.events.filter(function (e) { return e.finished; }).map(function (e) { return e.id; });
+  played = Math.max(1, done.length);
+  var recent = done.slice(-5).reverse(), W = [1, 0.85, 0.7, 0.6, 0.5];
+  // per-gameweek minutes (one call per gameweek)
+  var live = fetchAllSafe_(recent.map(function (gw) { return { url: 'https://fantasy.premierleague.com/api/event/' + gw + '/live/', headers: BROWSER_HDR }; }));
+  var mins = {}, wsum = 0;
+  live.forEach(function (lr, i) {
+    if (!lr.ok) return; wsum += W[i];
+    JSON.parse(lr.text).elements.forEach(function (e) { mins[e.id] = (mins[e.id] || 0) + W[i] * Math.min(90, +e.stats.minutes || 0) / 90; });
+  });
+  if (!wsum) throw 'FPL gameweek feed unavailable';
+  // season per-90 attacking output, shrunk toward the position average
+  var posTot = {}, P = js.elements.map(function (p) {
+    var m = +p.minutes || 0, c = (+p.expected_goals || 0) + 0.5 * (+p.expected_assists || 0);
+    var o = { p: p, t: team[p.team], pos: p.element_type, m: m, c: c, xg: +p.expected_goals || 0, base: (mins[p.id] || 0) / wsum };
+    var q = posTot[o.pos] = posTot[o.pos] || { c: 0, m: 0 }; if (m >= 300) { q.c += c; q.m += m; }
+    return o;
+  });
+  var posMean = {}; Object.keys(posTot).forEach(function (k) { posMean[k] = posTot[k].m ? posTot[k].c / (posTot[k].m / 90) : 0.1; });
+  P.forEach(function (o) { o.c90 = (o.c + 3 * posMean[o.pos]) / (o.m / 90 + 3); });
+  var repl = {};   // replacement level: 25th percentile per position among players with 300+ minutes
+  [1, 2, 3, 4].forEach(function (k) {
+    var v = P.filter(function (o) { return o.pos === k && o.m >= 300; }).map(function (o) { return o.c90; }).sort(function (a, b) { return a - b; });
+    repl[k] = v.length ? v[Math.floor(v.length * 0.25)] : 0;
+  });
+  var T = {};
+  P.forEach(function (o) { var t = T[o.t] = T[o.t] || { xg: 0, att: 0 }; t.xg += o.xg; t.att += o.base * o.c90; });
+  var out = [];
+  P.forEach(function (o) {
+    var p = o.p, st = p.status, ch = p.chance_of_playing_next_round;
+    var pPlay = (ch === null || ch === undefined) ? ({ a: 1, d: 0.5 }[st] !== undefined ? { a: 1, d: 0.5 }[st] : 0) : ch / 100;
+    var lost = o.base * (1 - pPlay);
+    if (st === 'a' && pPlay >= 1) return;
+    var t = T[o.t] || { xg: 1.3 * played, att: 1 }, alpha = t.att > 0 ? (t.xg / played) / t.att : 1;
+    var att = -alpha * lost * Math.max(0, o.c90 - repl[o.pos]) * 0.6;
+    var def = lost * (o.pos === 1 ? 0.08 : o.pos === 2 ? 0.03 : 0);
+    out.push(['EPL', o.t, p.web_name, ['', 'GK', 'DEF', 'MID', 'FWD'][o.pos] || '', { i: 'Injured', s: 'Suspended', u: 'Unavailable', n: 'Not in squad', d: 'Doubtful', a: 'Available' }[st] || st,
+      Math.round(pPlay * 100) + '%', p.news || '', p.news_added ? Utilities.formatDate(new Date(p.news_added), TZ, 'yyyy-MM-dd') : '',
+      round_(o.base, 2), round_(o.c90, 2), round_(lost, 2), round_(att, 3), round_(def, 3), 'FPL expected lineup']);
+  });
+  return { rows: out, note: 'EPL: expected lineups from FPL (last ' + recent.length + ' gameweeks of minutes, ' + out.filter(function (x) { return x[10] > 0.05; }).length + ' regulars at risk)' };
+}
