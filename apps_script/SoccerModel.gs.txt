@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.3 (2026-12-04)';
+var SCRIPT_VERSION = 'v2.3.1 (2026-12-04)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -2051,7 +2051,7 @@ function planOddsPulls_(mode) {
   });
   if (mode === 'daily' && !readGames_().length) activeLeagues_().forEach(function (l) { due[l.code] = 1; });   // empty slate: load everything once
   var codes = activeLeagues_().map(function (l) { return l.code; }).filter(function (c) { return due[c]; });
-  var rem = Number(p.getProperty('ODDS_REMAINING')), d = new Date(), daysLeft = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate() + 1;
+  var remRaw = p.getProperty('ODDS_REMAINING'), rem = remRaw === null || remRaw === '' ? NaN : Number(remRaw), d = new Date(), daysLeft = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate() + 1;
   if (isFinite(rem)) {
     var reserve = mode === 'daily' ? 0 : 6 * daysLeft;
     while (codes.length && rem - 3 * codes.length < reserve) codes.pop();
