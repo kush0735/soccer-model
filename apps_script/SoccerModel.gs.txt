@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.2.1 (2026-12-03)';
+var SCRIPT_VERSION = 'v2.2.2 (2026-12-04)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -1715,7 +1715,7 @@ function writeLog_(L, ncol) {
   if (!L.rows.length) return;
   if (L.sh.getMaxRows() < LOG_FIRST + L.rows.length) L.sh.insertRowsAfter(L.sh.getMaxRows(), LOG_FIRST + L.rows.length - L.sh.getMaxRows());
   var hdr = ncol === PICKLOG_HDR.length ? PICKLOG_HDR : PROJLOG_HDR;
-  ['Kickoff (ET)', 'Kickoff ISO', 'Logged (ET)'].forEach(function (h) {   // keep these as text so Sheets doesn't turn them into dates
+  ['Kickoff (ET)', 'Kickoff ISO', 'Logged (ET)', 'Final score'].forEach(function (h) {   // keep these as text so Sheets doesn't turn them into dates
     var c = hdr.indexOf(h); if (c >= 0) L.sh.getRange(LOG_FIRST, c + 1, L.rows.length, 1).setNumberFormat('@');
   });
   L.sh.getRange(LOG_FIRST, 1, L.rows.length, ncol).setValues(L.rows.map(function (r) {
@@ -1847,6 +1847,14 @@ function gradeResults_(opts) {
   }
   var n = 0;
   PLg.rows.forEach(function (r) {
+    // repair: Sheets can turn a score like "1-1" into a date
+    if (r[PL['Final score']] instanceof Date) r[PL['Final score']] = Utilities.formatDate(r[PL['Final score']], TZ, 'M-d');
+    // backfill CLV vs Pinnacle close for bets graded before it existed
+    if (r[PL['Status']] === 'GRADED' && r[PL['Result']] !== 'VOID' && !isFinite(num_(r[PL['CLV vs Pinnacle close']]))) {
+      var tb = String(r[PL['Match']]).split(' vs '), fb = lookup(String(r[PL['League']]), r[PL['Kickoff ISO']], tb[0], tb[1]);
+      if (fb && fb.row) { try { var fr = closeFair_(r, fb.row, tb[0]); if (isFinite(fr)) { r[PL['Pinnacle close fair %']] = round_(fr, 4); r[PL['CLV vs Pinnacle close']] = round_(amToDec_(r[PL['Odds taken']]) * fr - 1, 4); n++; } } catch (e) { } }
+      return;
+    }
     if (r[PL['Status']] !== 'OPEN') return;
     var teams = String(r[PL['Match']]).split(' vs ');
     var f = lookup(String(r[PL['League']]), r[PL['Kickoff ISO']], teams[0], teams[1]); if (!f) return;
@@ -3383,7 +3391,7 @@ function renderPicksResults_() {
     var pc = isFinite(clv) ? (clv > 0.001 ? '✅ Better than final' : clv < -0.001 ? '❌ Worse than final' : '➖ Same as final') : (r[PL['CLV %']] === 'line moved' ? 'Line moved' : '');
     return { cells: ['', koLabel_(r[PL['Kickoff (ET)']], r[PL['Kickoff ISO']]), r[PL['League']], r[PL['Match']], r[PL['Pick']], priceStr_(r[PL['Odds taken']]),
       String(r[PL['Book']]) === 'Sharp' ? 'Pinnacle' : r[PL['Book']], r[PL['Call']], isFinite(m) ? Math.round(m * 100) + '%' : '', isFinite(k) ? Math.round(k * 100) + '%' : '',
-      priceStr_(r[PL['Closing odds']]), pc, r[PL['Final score']] ? String(r[PL['Final score']]).replace('-', ' – ') : '', res || 'NOT PLAYED', isFinite(u) && res ? fmtU_(u) : ''], raw: r, clv: clv };
+      priceStr_(r[PL['Closing odds']]), pc, r[PL['Final score']] ? (r[PL['Final score']] instanceof Date ? Utilities.formatDate(r[PL['Final score']], TZ, 'M-d') : String(r[PL['Final score']])).replace('-', ' – ') : '', res || 'NOT PLAYED', isFinite(u) && res ? fmtU_(u) : ''], raw: r, clv: clv };
   };
   var styleLog = function (o, j) {
     var r = o.raw, k = resKind_(String(r[PL['Result']]));
@@ -3715,23 +3723,25 @@ function updateInjuries_() {
     try { var e = fplInjuries_(known.EPL); rows = rows.concat(e.rows); notes.push(e.note); } catch (err) { notes.push('EPL: ' + err); }
   }
   var key = String(S_('apiFootballKey') || '').trim(), others = ['BUN', 'SA', 'L1', 'LL'].filter(function (c) { return known[c]; });
-  if (others.length) {
-    if (!key) notes.push(others.join('/') + ': add a free API-Football key in Settings for these leagues');
-    else {
-      var last = +(props.getProperty('AF_INJ_AT') || 0), cache = props.getProperty('AF_INJ_ROWS');
-      if (Date.now() - last > 4 * 3600e3 || !cache) {
-        try {
-          var a = afInjuries_(key, others, known, mrows, cur);
+  var afBlocked = props.getProperty('AF_NO_SEASON') === String(cur);
+  if (others.length && key && !afBlocked) {
+    var last = +(props.getProperty('AF_INJ_AT') || 0), cache = props.getProperty('AF_INJ_ROWS');
+    if (Date.now() - last > 4 * 3600e3 || !cache) {
+      try {
+        var a = afInjuries_(key, others, known, mrows, cur);
+        if (/do not have access to this season/i.test(a.note)) { props.setProperty('AF_NO_SEASON', String(cur)); afBlocked = true; notes.push('API-Football free plan does not cover this season - using Gemini web search instead'); }
+        else {
           rows = rows.concat(a.rows); notes.push(a.note);
           props.setProperty('AF_INJ_AT', String(Date.now()));
           var keep = a.rows.filter(function (r) { return r[10] > 0; }), js = JSON.stringify(keep);
           try { if (js.length < 8800) props.setProperty('AF_INJ_ROWS', js); else props.deleteProperty('AF_INJ_ROWS'); } catch (e2) { }
-        } catch (err) { notes.push('API-Football: ' + err); }
-      } else {
-        try { rows = rows.concat(JSON.parse(cache)); notes.push(others.join('/') + ': cached ' + Math.round((Date.now() - last) / 60000) + ' min ago'); } catch (e3) { }
-      }
+        }
+      } catch (err) { notes.push('API-Football: ' + err); }
+    } else {
+      try { rows = rows.concat(JSON.parse(cache)); notes.push(others.join('/') + ': API-Football, cached ' + Math.round((Date.now() - last) / 60000) + ' min ago'); } catch (e3) { }
     }
   }
+  if (others.length && (!key || afBlocked)) notes.push(others.join('/') + ': no free injury source for the current season');
   writeInjuries_(rows, notes);
   log_('Injuries: ' + rows.filter(function (r) { return r[10] > 0; }).length + ' counted absences. ' + notes.join(' | '));
 }
@@ -3857,3 +3867,4 @@ function injuryAdj_() {
   Object.keys(out).forEach(function (k) { out[k].att = Math.max(-0.4, out[k].att); out[k].def = Math.min(0.2, out[k].def); });
   return (_injCache = out);
 }
+
