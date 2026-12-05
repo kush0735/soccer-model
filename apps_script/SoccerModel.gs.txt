@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.6 (2026-12-05)';
+var SCRIPT_VERSION = 'v2.6.1 (2026-12-05)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -2440,28 +2440,34 @@ function writeValueBets_(sh, row0, proj, T, N) {
     valueBets_(q).forEach(function (b) { b.q = q; L.push(b); });
   });
   L = L.filter(function (b) { return b.p >= 0.58; }).sort(function (a, b) { return b.p - a.p; }).slice(0, 25);
-  var H = ['Game (home vs away)', 'League', 'Date and time (ET)', 'Market', 'Pick', 'Model %', 'Projection', 'Fair odds', 'Bet only if book pays better than', '', '', ''];
-  sh.getRange(row0, 1, 1, 4).merge().setValue('💎  VALUE BETS  ·  team totals & corners').setFontSize(14).setFontWeight('bold').setFontColor(T.title);
-  sh.getRange(row0, 5, 1, N - 4).merge().setValue('Model only (no odds needed). Lines are the ones books usually post. Fair odds = the model\'s chance as a price: only bet if your book pays MORE than that. Not backtested yet - corners use a new corner rating per team.')
-    .setFontColor(T.note).setFontSize(9).setWrap(true);
-  sh.setRowHeight(row0, 34);
-  sh.getRange(row0 + 1, 1, 1, N).setValues([H.slice(0, N)]).setBackground(T.colHdr).setFontColor(T.colHdrText).setFontWeight('bold').setFontSize(9).setHorizontalAlignment('center');
-  if (!L.length) { sh.getRange(row0 + 2, 1, 1, 6).merge().setValue('No team-total or corner lean of 58%+ on the slate right now.').setFontStyle('italic'); return; }
-  var V = L.map(function (b) {
-    var fair = fairAm_(b.p), r = [b.q.home + '  vs  ' + b.q.away, b.q.lg, b.q.kick, b.market, b.pick, round_(b.p, 3), b.proj, fair, fair === '-' ? '-' : 'better than ' + fair, '', '', ''];
-    return r.slice(0, N);
+  // columns laid over the Quick Board grid: [title, first column, number of columns merged, align]
+  var C = [['Game (home vs away)', 1, 1, 'left'], ['League', 2, 1, 'center'], ['Date and time (ET)', 3, 1, 'left'], ['Market', 4, 1, 'left'],
+    ['Pick', 5, 3, 'left'], ['Projection', 8, 1, 'center'], ['Model %', 9, 1, 'center'], ['Fair odds', 10, 1, 'center'], ['Bet only if your book pays better than', 11, 2, 'center']];
+  var put = function (r, vals, fmt) {
+    C.forEach(function (c, i) {
+      var rg = sh.getRange(r, c[1], 1, c[2]); if (c[2] > 1) rg.merge();
+      rg.setNumberFormat(fmt && i === 6 ? '0%' : '@').setValue(vals[i]).setHorizontalAlignment(c[3]).setWrap(true);
+    });
+  };
+  sh.getRange(row0, 1, 1, 4).merge().setValue('💎  VALUE BETS  ·  team totals & corners').setFontSize(14).setFontWeight('bold').setFontColor(T.title).setVerticalAlignment('middle');
+  sh.getRange(row0, 5, 1, N - 4).merge().setValue('Model only (no odds needed). Lines are the ones books usually post. Fair odds = the model\'s chance as a price: only bet if your book pays MORE than that. Not backtested yet.')
+    .setFontColor(T.note).setFontSize(9).setWrap(true).setVerticalAlignment('middle');
+  sh.setRowHeight(row0, 40);
+  put(row0 + 1, C.map(function (c) { return c[0]; }), false);
+  sh.getRange(row0 + 1, 1, 1, N).setBackground(T.colHdr).setFontColor(T.colHdrText).setFontWeight('bold').setFontSize(9).setVerticalAlignment('middle');
+  sh.setRowHeight(row0 + 1, 30);
+  if (!L.length) { sh.getRange(row0 + 2, 1, 1, N).merge().setValue('No team-total or corner lean of 58%+ on the slate right now.').setFontStyle('italic'); return; }
+  if (sh.getMaxRows() < row0 + 2 + L.length) sh.insertRowsAfter(sh.getMaxRows(), row0 + 2 + L.length - sh.getMaxRows());
+  L.forEach(function (b, i) {
+    var r = row0 + 2 + i, fair = fairAm_(b.p);
+    put(r, [b.q.home + '  vs  ' + b.q.away, b.q.lg, b.q.kick, b.market, b.pick, b.proj, round_(b.p, 3), fair, fair === '-' ? '-' : 'better than ' + fair], true);
+    var row = sh.getRange(r, 1, 1, N);
+    row.setBackground(i % 2 ? T.band2 : T.band1).setFontColor(T.text).setFontSize(10).setVerticalAlignment('middle');
+    sh.getRange(r, 1).setFontWeight('bold'); sh.getRange(r, 5).setFontWeight('bold');
+    var lg = leagueBy_('code', b.q.lg); if (lg) sh.getRange(r, 2).setBackground(lg.color).setFontColor('#ffffff').setFontWeight('bold');
+    sh.setRowHeight(r, 26);
   });
-  if (sh.getMaxRows() < row0 + 2 + V.length) sh.insertRowsAfter(sh.getMaxRows(), row0 + 2 + V.length - sh.getMaxRows());
-  var rg = sh.getRange(row0 + 2, 1, V.length, N);
-  rg.setNumberFormats(V.map(function (r) { return r.map(function (c, i) { return i === 5 ? '0%' : '@'; }); })).setValues(V)
-    .setBackgrounds(V.map(function (r, i) { return r.map(function () { return i % 2 ? T.band2 : T.band1; }); }))
-    .setFontColor(T.text).setHorizontalAlignments(V.map(function (r) { return r.map(function (c, i) { return i <= 0 || i === 4 || i === 3 ? 'left' : 'center'; }); }));
-  sh.getRange(row0 + 2, 5, V.length, 1).setFontWeight('bold');
-  V.forEach(function (r, i) {
-    var lg = leagueBy_('code', r[1]); if (lg) sh.getRange(row0 + 2 + i, 2).setBackground(lg.color).setFontColor('#ffffff').setFontWeight('bold');
-    sh.setRowHeight(row0 + 2 + i, 24);
-  });
-  rg.setBorder(null, null, true, null, null, true, T.border, SpreadsheetApp.BorderStyle.SOLID);
+  sh.getRange(row0 + 1, 1, L.length + 1, N).setBorder(true, true, true, true, null, true, T.border, SpreadsheetApp.BorderStyle.SOLID);
 }
 
 /** Most likely scoreline among results that match the predicted outcome (0 home win, 1 draw, 2 away win).
