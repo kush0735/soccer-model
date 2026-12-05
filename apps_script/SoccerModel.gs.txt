@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.5 (2026-12-05)';
+var SCRIPT_VERSION = 'v2.6 (2026-12-05)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -2075,7 +2075,7 @@ function runProjection_(games, R) {
   ensureSettingsRows_();
   try { migrateV2Settings_(); } catch (e) { log_('v2 settings: ' + e); }
   setOutput_('outVersion', SCRIPT_VERSION);
-  _injCache = null;
+  _injCache = null; _cornerR = null;
   try { updateInjuries_(); } catch (e) { log_('Injuries: ' + (e && e.stack ? e.stack : e)); }
   var proj = projectGames_(games, R);
   writeProjections_(proj);
@@ -2429,6 +2429,39 @@ function writeQuickBoard_(proj) {
     if (k === 'day') { sh.getRange(3 + i, 1, 1, N).merge(); sh.setRowHeight(3 + i, 24); } else sh.setRowHeight(3 + i, 26);
   });
   body.setBorder(null, null, true, null, null, true, T.border, SpreadsheetApp.BorderStyle.SOLID);
+  try { writeValueBets_(sh, 3 + V.length + 2, proj, T, N); } catch (e) { log_('Value bets: ' + (e && e.stack ? e.stack : e)); }
+}
+
+/** VALUE BETS table under the Quick Board: team totals and corners, strongest model leans first. */
+function writeValueBets_(sh, row0, proj, T, N) {
+  var now = Date.now(), L = [];
+  proj.forEach(function (q) {
+    if (new Date(q.iso).getTime() < now) return;
+    valueBets_(q).forEach(function (b) { b.q = q; L.push(b); });
+  });
+  L = L.filter(function (b) { return b.p >= 0.58; }).sort(function (a, b) { return b.p - a.p; }).slice(0, 25);
+  var H = ['Game (home vs away)', 'League', 'Date and time (ET)', 'Market', 'Pick', 'Model %', 'Projection', 'Fair odds', 'Bet only if book pays better than', '', '', ''];
+  sh.getRange(row0, 1, 1, 4).merge().setValue('💎  VALUE BETS  ·  team totals & corners').setFontSize(14).setFontWeight('bold').setFontColor(T.title);
+  sh.getRange(row0, 5, 1, N - 4).merge().setValue('Model only (no odds needed). Lines are the ones books usually post. Fair odds = the model\'s chance as a price: only bet if your book pays MORE than that. Not backtested yet - corners use a new corner rating per team.')
+    .setFontColor(T.note).setFontSize(9).setWrap(true);
+  sh.setRowHeight(row0, 34);
+  sh.getRange(row0 + 1, 1, 1, N).setValues([H.slice(0, N)]).setBackground(T.colHdr).setFontColor(T.colHdrText).setFontWeight('bold').setFontSize(9).setHorizontalAlignment('center');
+  if (!L.length) { sh.getRange(row0 + 2, 1, 1, 6).merge().setValue('No team-total or corner lean of 58%+ on the slate right now.').setFontStyle('italic'); return; }
+  var V = L.map(function (b) {
+    var fair = fairAm_(b.p), r = [b.q.home + '  vs  ' + b.q.away, b.q.lg, b.q.kick, b.market, b.pick, round_(b.p, 3), b.proj, fair, fair === '-' ? '-' : 'better than ' + fair, '', '', ''];
+    return r.slice(0, N);
+  });
+  if (sh.getMaxRows() < row0 + 2 + V.length) sh.insertRowsAfter(sh.getMaxRows(), row0 + 2 + V.length - sh.getMaxRows());
+  var rg = sh.getRange(row0 + 2, 1, V.length, N);
+  rg.setNumberFormats(V.map(function (r) { return r.map(function (c, i) { return i === 5 ? '0%' : '@'; }); })).setValues(V)
+    .setBackgrounds(V.map(function (r, i) { return r.map(function () { return i % 2 ? T.band2 : T.band1; }); }))
+    .setFontColor(T.text).setHorizontalAlignments(V.map(function (r) { return r.map(function (c, i) { return i <= 0 || i === 4 || i === 3 ? 'left' : 'center'; }); }));
+  sh.getRange(row0 + 2, 5, V.length, 1).setFontWeight('bold');
+  V.forEach(function (r, i) {
+    var lg = leagueBy_('code', r[1]); if (lg) sh.getRange(row0 + 2 + i, 2).setBackground(lg.color).setFontColor('#ffffff').setFontWeight('bold');
+    sh.setRowHeight(row0 + 2 + i, 24);
+  });
+  rg.setBorder(null, null, true, null, null, true, T.border, SpreadsheetApp.BorderStyle.SOLID);
 }
 
 /** Most likely scoreline among results that match the predicted outcome (0 home win, 1 draw, 2 away win).
@@ -3954,4 +3987,73 @@ function fplLineup_(knownEpl) {
       round_(o.base, 2), round_(o.c90, 2), round_(lost, 2), round_(att, 3), round_(def, 3), 'FPL expected lineup']);
   });
   return { rows: out, note: 'EPL: expected lineups from FPL (last ' + recent.length + ' gameweeks of minutes, ' + out.filter(function (x) { return x[10] > 0.05; }).length + ' regulars at risk)' };
+}
+/* =====================================================================
+ *  VALUE BETS: team totals + corners (model only, no odds needed)
+ *  Team totals: from the projection's score grid (Dixon-Coles). The line is the one a
+ *    book would post: the x.5 closest to the market's implied goals for that team.
+ *  Corners: separate corner ratings per league (corners won / conceded, home edge,
+ *    recent games weigh more, half-life 60 days), Negative Binomial for the spread
+ *    (corners vary more than Poisson). Line = the x.5 closest to the projection.
+ *  Each pick shows the model's chance and the FAIR odds: only bet it if your book
+ *  pays MORE than the fair odds (that is the value).
+ * ===================================================================== */
+var _cornerR = null;
+function cornerRatings_() {
+  if (_cornerR) return _cornerR;
+  var rows = readMatches_(), out = {}, today = dayNum_(Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'));
+  activeLeagues_().forEach(function (lg) {
+    var L = rows.filter(function (r) { return r[MC['League']] === lg.code && isFinite(num_(r[MC['H corners']])) && isFinite(num_(r[MC['A corners']])) && today - dayNum_(r[MC['Date']]) <= 400; });
+    if (L.length < 60) return;
+    var idx = {}, names = [];
+    L.forEach(function (r) { [r[MC['Home']], r[MC['Away']]].forEach(function (t) { if (!(t in idx)) { idx[t] = names.length; names.push(t); } }); });
+    var cr = L.map(function (r) {
+      var age = today - dayNum_(r[MC['Date']]);
+      return { h: idx[r[MC['Home']]], a: idx[r[MC['Away']]], gh: num_(r[MC['H corners']]), ga: num_(r[MC['A corners']]), w: Math.pow(0.5, age / 60) };
+    });
+    var z = zeros_(names.length), f = fitPerfRatings_(cr, names.length, 3, z, z, 25);
+    // over-dispersion of total corners (variance / mean), last year
+    var num = 0, den = 0;
+    cr.forEach(function (r) {
+      var m = Math.exp(f.mu + f.hfa + f.att[r.h] - f.def[r.a]) + Math.exp(f.mu + f.att[r.a] - f.def[r.h]), y = r.gh + r.ga;
+      num += r.w * (y - m) * (y - m); den += r.w * m;
+    });
+    out[lg.code] = { idx: idx, f: f, phi: Math.max(1.05, den ? num / den : 1.3) };
+  });
+  return (_cornerR = out);
+}
+function expCorners_(lg, home, away) {
+  var C = cornerRatings_()[lg]; if (!C) return null;
+  var h = C.idx[home], a = C.idx[away], f = C.f;
+  if (h === undefined || a === undefined) return null;
+  return { h: Math.exp(f.mu + f.hfa + f.att[h] - f.def[a]), a: Math.exp(f.mu + f.att[a] - f.def[h]), phi: C.phi };
+}
+/** P(X > line) for a Negative Binomial with mean m and variance phi*m. */
+function nbOver_(m, phi, line) {
+  var r = phi > 1.0001 ? m / (phi - 1) : 1e6, p = r / (r + m), pmf = Math.pow(p, r), cdf = 0, k = 0;
+  for (; k <= Math.floor(line); k++) { cdf += pmf; pmf = pmf * (k + r) / (k + 1) * (1 - p); }
+  return Math.max(0, Math.min(1, 1 - cdf));
+}
+function fairAm_(p) { return p > 0 && p < 1 ? decToAm_(1 / p) : '-'; }
+
+/** Candidate value bets for one projected game. */
+function valueBets_(q) {
+  var out = [], M = q.M, ml = q.mk || [q.x.lh, q.x.la];
+  // team totals: book line = x.5 nearest the market's implied goals; model chance from the score grid
+  [[0, q.home, ml[0]], [1, q.away, ml[1]]].forEach(function (t) {
+    var line = Math.max(0.5, Math.round(t[2] - 0.5) + 0.5), over = 0;
+    for (var i = 0; i < MG; i++) for (var j = 0; j < MG; j++) if ((t[0] === 0 ? i : j) > line) over += M[i * MG + j];
+    var side = over >= 0.5 ? 'Over' : 'Under', pr = Math.max(over, 1 - over);
+    out.push({ market: 'Team total', pick: t[1] + ' ' + side + ' ' + line, p: pr, proj: (t[0] === 0 ? q.x.lh : q.x.la).toFixed(2) + ' goals' });
+  });
+  var c = expCorners_(q.lg, q.home, q.away);
+  if (c) {
+    var m = c.h + c.a, line = Math.max(0.5, Math.round(m - 0.5) + 0.5), po = nbOver_(m, c.phi, line);
+    out.push({ market: 'Corners', pick: (po >= 0.5 ? 'Over ' : 'Under ') + line + ' corners', p: Math.max(po, 1 - po), proj: m.toFixed(1) + ' (' + c.h.toFixed(1) + '-' + c.a.toFixed(1) + ')' });
+    [[q.home, c.h], [q.away, c.a]].forEach(function (t) {
+      var L = Math.max(0.5, Math.round(t[1] - 0.5) + 0.5), pt = nbOver_(t[1], c.phi, L);
+      out.push({ market: 'Team corners', pick: t[0] + (pt >= 0.5 ? ' Over ' : ' Under ') + L + ' corners', p: Math.max(pt, 1 - pt), proj: t[1].toFixed(1) });
+    });
+  }
+  return out;
 }
