@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.7 (2026-12-05)';
+var SCRIPT_VERSION = 'v2.8 (2026-12-05)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -1479,11 +1479,13 @@ function projectGames_(games, R) {
         if (s && b[5] === projWin) { s.market = b[0]; s.pick = b[1]; s.line = ''; s.side = b[1]; s.book = px === dk ? srcPick_(dk.src, b[5]) : 'Sharp'; bets.push(s); }
       });
     }
+    var spr = null, tot = null;   // the model's spread and total call at the market line (logged + graded even with no value)
     var spx = okOdds_([dk.ahH, dk.ahA]) && isFinite(dk.ahL) ? dk : sh;
     if (okOdds_([spx.ahH, spx.ahA]) && isFinite(spx.ahL)) {
       var L = spx.ahL, wl = winLose_(M, 'M', L), sm = shareWL_(wl), smk = mktShare_(sh, dk, 'M', L), sH, sA;
       if (V) { var tw = two('M', L, smk); sH = scoreV2_(tw.p, smk, spx.ahH, tw.push, cfg); sA = scoreV2_(1 - tw.p, isFinite(smk) ? 1 - smk : NaN, spx.ahA, tw.push, cfg); }
       else { sH = scoreBet_(sm, smk, spx.ahH, wl[2], rel, cfg); sA = scoreBet_(1 - sm, isFinite(smk) ? 1 - smk : NaN, spx.ahA, wl[2], rel, cfg); }
+      spr = sm >= 0.5 ? { line: L, side: 'home', pick: home + ' ' + fmtLine_(L), p: sm } : { line: L, side: 'away', pick: away + ' ' + fmtLine_(-L), p: 1 - sm };
       var sBook = spx === dk ? dk.srcS : 'Sharp';
       if (sH) sH.book = srcPick_(sBook, 0); if (sA) sA.book = srcPick_(sBook, 1);
       if (sH && sm >= 0.5) { sH.market = 'Spread'; sH.pick = home + ' ' + fmtLine_(L); sH.line = L; sH.side = 'home'; bets.push(sH); }
@@ -1494,6 +1496,7 @@ function projectGames_(games, R) {
       var T = tpx.ouL, wt = winLose_(M, 'T', T), so = shareWL_(wt), smo = mktShare_(sh, dk, 'T', T), sO, sU;
       if (V) { var tt = two('T', T, smo); sO = scoreV2_(tt.p, smo, tpx.ov, tt.push, cfg); sU = scoreV2_(1 - tt.p, isFinite(smo) ? 1 - smo : NaN, tpx.un, tt.push, cfg); }
       else { sO = scoreBet_(so, smo, tpx.ov, wt[2], rel, cfg); sU = scoreBet_(1 - so, isFinite(smo) ? 1 - smo : NaN, tpx.un, wt[2], rel, cfg); }
+      tot = so >= 0.5 ? { line: T, side: 'over', pick: 'Over ' + T, p: so } : { line: T, side: 'under', pick: 'Under ' + T, p: 1 - so };
       var tBook = tpx === dk ? dk.srcT : 'Sharp';
       if (sO) sO.book = srcPick_(tBook, 0); if (sU) sU.book = srcPick_(tBook, 1);
       if (sO && so >= 0.5) { sO.market = 'Total'; sO.pick = 'Over ' + T; sO.line = T; sO.side = 'over'; bets.push(sO); }
@@ -1502,7 +1505,7 @@ function projectGames_(games, R) {
     bets.forEach(function (b) { if (!b.book) b.book = book; });
     var best = bets.slice().sort(function (a, b) { return b.score - a.score || b.ev - a.ev; })[0] || null;
     out.push({ g: g, lg: lg, home: home, away: away, x: x, M: M, p: p, fah: fah, ftot: ftot, o25: o25, btts: bt, top: top,
-      nv: nv, mk: mk, ref: ref, hasRef: hasRef, rel: rel, bets: bets, best: best, v2: v2, id: String(g[GC['Event ID']] || ''), kick: g[GC['Kickoff (ET)']], iso: g[GC['Kickoff ISO']] });
+      nv: nv, mk: mk, ref: ref, hasRef: hasRef, rel: rel, bets: bets, best: best, v2: v2, spr: spr, tot: tot, id: String(g[GC['Event ID']] || ''), kick: g[GC['Kickoff (ET)']], iso: g[GC['Kickoff ISO']] });
   });
   return out;
 }
@@ -1534,7 +1537,7 @@ var PROJ_COLS = [
   // [group, header, width, number format, align]
   [0, 'League', 56, '@', 'center'], [0, 'Kickoff (ET)', 118, '@', 'left'], [0, 'Home', 132, '@', 'left'], [0, 'Away', 132, '@', 'left'],
   [1, 'xG H', 50, '0.00', 'center'], [1, 'xG A', 50, '0.00', 'center'], [1, 'Total', 52, '0.00', 'center'], [1, 'Home', 56, '0%', 'center'], [1, 'Draw', 56, '0%', 'center'],
-  [1, 'Away', 56, '0%', 'center'], [1, 'Over 2.5', 62, '0%', 'center'], [1, 'BTTS', 54, '0%', 'center'], [1, 'Likely scores', 104, '@', 'center'],
+  [1, 'Away', 56, '0%', 'center'], [1, 'Over 2.5', 62, '0%', 'center'], [1, 'BTTS', 54, '0%', 'center'], [1, 'Likely scores', 104, '@', 'center'], [1, 'Spread call', 170, '@', 'left'], [1, 'Total call', 120, '@', 'left'],
   [2, 'Home', 58, '@', 'center'], [2, 'Draw', 58, '@', 'center'], [2, 'Away', 58, '@', 'center'], [2, 'AH (home)', 72, '@', 'center'], [2, 'Total', 56, '0.00', 'center'],
   [3, 'Home', 56, '0%', 'center'], [3, 'Draw', 56, '0%', 'center'], [3, 'Away', 56, '0%', 'center'], [3, 'xG H', 50, '0.00', 'center'], [3, 'xG A', 50, '0.00', 'center'],
   [4, 'Supremacy', 76, '+0.00;-0.00;0.00', 'center'], [4, 'Total', 60, '+0.00;-0.00;0.00', 'center'],
@@ -1546,11 +1549,15 @@ var PROJ_COLS = [
   [6, 'v2 still to come: total', 80, '+0.00;-0.00;0.00', 'center'], [6, 'v2 still to come: sup', 80, '+0.00;-0.00;0.00', 'center'], [6, 'v2 snapshot', 140, '@', 'left'], [6, 'Event ID', 220, '@', 'left']];
 var PROJ_GROUPS = ['GAME', 'PROJECTION (model)', 'MODEL FAIR PRICE', 'MARKET (sharp, no-vig)', 'MODEL − MARKET (goals)', 'BEST BET', 'DETAILS  (click + to expand)'];
 
+function PJC_CALL_() { return PROJ_COLS.map(function (c) { return c[1]; }).indexOf('Call'); }
+function PJC_PICK_() { return PROJ_COLS.map(function (c) { return c[1]; }).indexOf('Pick'); }
+function PJC_SPR_() { return PROJ_COLS.map(function (c) { return c[1]; }).indexOf('Spread call'); }
 function projRow_(q) {
   var b = q.best, mk = q.mk;
   return [q.lg, q.kick, q.home, q.away,
     round_(q.x.lh, 2), round_(q.x.la, 2), round_(q.x.lh + q.x.la, 2), round_(q.p[0], 4), round_(q.p[1], 4), round_(q.p[2], 4), round_(q.o25, 4), round_(q.btts, 4),
     q.top.map(function (t) { return t[0] + '-' + t[1]; }).join(', '),
+    q.spr ? q.spr.pick + '  (' + Math.round(q.spr.p * 100) + '%)' : '-', q.tot ? q.tot.pick + '  (' + Math.round(q.tot.p * 100) + '%)' : '-',
     probToAm_(q.p[0]), probToAm_(q.p[1]), probToAm_(q.p[2]), fmtLine_(q.fah[0]), q.ftot[0],
     rp_(q.nv[0]), rp_(q.nv[1]), rp_(q.nv[2]), mk ? round_(mk[0], 2) : '', mk ? round_(mk[1], 2) : '',
     mk ? round_((q.x.lh - q.x.la) - (mk[0] - mk[1]), 2) : '', mk ? round_((q.x.lh + q.x.la) - (mk[0] + mk[1]), 2) : '',
@@ -1578,7 +1585,9 @@ function writeProjections_(proj) {
     var lgObj = leagueBy_('code', q.lg); bg[0] = lgObj ? lgObj.color : T.band1; fc[0] = '#ffffff'; fw[0] = 'bold';
     fw[2] = fw[3] = 'bold';
     [23, 24].forEach(function (c) { var v = num_(r[c]); if (isFinite(v) && Math.abs(v) >= 0.25) bg[c] = v > 0 ? T.pos : T.neg; });
-    if (r[29] === 'BET') { bg[29] = T.bet; fw[29] = 'bold'; fw[25] = 'bold'; } else if (r[29] === 'LEAN') { bg[29] = T.lean; fw[29] = 'bold'; }
+    var iC = PJC_CALL_(), iP = PJC_PICK_();
+    if (r[iC] === 'BET') { bg[iC] = T.bet; fw[iC] = 'bold'; fw[iP] = 'bold'; } else if (r[iC] === 'LEAN') { bg[iC] = T.lean; fw[iC] = 'bold'; }
+    fw[PJC_SPR_()] = fw[PJC_SPR_() + 1] = 'bold';
     V.push(r); BG.push(bg); FC.push(fc); FW.push(fw); kinds.push('game'); band++;
   });
   // reset the sheet area
@@ -1627,6 +1636,7 @@ function writeProjections_(proj) {
   // collapsible details group
   var detStart = PROJ_COLS.filter(function (c) { return c[0] < 6; }).length + 1, detN = N - detStart + 1;
   var grp = null; try { grp = sh.getColumnGroup(detStart, 1); } catch (e) { grp = null; }
+  try { if (grp && grp.getRange().getColumn() !== detStart) { grp.remove(); grp = null; } } catch (e) { }   // columns were added: rebuild the details group
   if (!grp) { try { sh.getRange(1, detStart, 1, detN).shiftColumnGroupDepth(1); sh.getColumnGroup(detStart, 1).collapse(); } catch (e) { } }
 }
 function dayLabel_(iso) {
@@ -1738,7 +1748,8 @@ var PICKLOG_HDR = ['Logged (ET)', 'Event ID', 'League', 'Kickoff (ET)', 'Kickoff
 var PL = {}; PICKLOG_HDR.forEach(function (h, i) { PL[h] = i; });
 var PROJLOG_HDR = ['Event ID', 'League', 'Kickoff (ET)', 'Kickoff ISO', 'Home', 'Away', 'Proj goals H', 'Proj goals A', 'Home %', 'Draw %', 'Away %', 'Over 2.5 %',
   'Mkt Home %', 'Mkt Draw %', 'Mkt Away %', 'Mkt goals H', 'Mkt goals A', 'HG', 'AG', 'Outcome', 'Model log loss', 'Market log loss', 'Model Brier', 'Market Brier',
-  'Over 2.5 hit', 'Home won', 'Status', 'Raw goals H', 'Raw goals A', 'Total correction'];
+  'Over 2.5 hit', 'Home won', 'Status', 'Raw goals H', 'Raw goals A', 'Total correction',
+  'Spread line (home)', 'Spread pick', 'Spread side', 'Spread %', 'Total line', 'Total pick', 'Total side', 'Total %', 'Spread result', 'Total result'];
 var PJ = {}; PROJLOG_HDR.forEach(function (h, i) { PJ[h] = i; });
 var LOG_FIRST = 4;
 
@@ -1785,6 +1796,12 @@ function logPicks_(listed, proj) {
     q.bets.forEach(function (b) {
       if (b.score < lean) return;
       if (b !== bestOf_(q.bets, b.market)) return;
+      if (b.market === 'ML' || b.market === 'Spread') {   // one side pick per game: winner or spread, whichever looks better
+        var other = bestOf_(q.bets, b.market === 'ML' ? 'Spread' : 'ML');
+        if (other && (other.score > b.score || (other.score === b.score && other.ev > b.ev))) return;
+        var otherLogged = L.rows.some(function (r) { return String(r[PL['Event ID']]) === q.id && r[PL['Market']] === (b.market === 'ML' ? 'Spread' : 'ML'); });
+        if (otherLogged) return;
+      }
       var k = q.id + '|' + b.market + '|' + b.side;
       if (!q.id || k in idx) return;
       var r = new Array(PICKLOG_HDR.length).fill('');
@@ -1820,12 +1837,22 @@ function logProjections_(proj) {
     r[PJ['Mkt Home %']] = isFinite(q.nv[0]) ? round_(q.nv[0], 4) : ''; r[PJ['Mkt Draw %']] = isFinite(q.nv[1]) ? round_(q.nv[1], 4) : ''; r[PJ['Mkt Away %']] = isFinite(q.nv[2]) ? round_(q.nv[2], 4) : '';
     r[PJ['Mkt goals H']] = q.mk ? round_(q.mk[0], 3) : ''; r[PJ['Mkt goals A']] = q.mk ? round_(q.mk[1], 3) : '';
     r[PJ['Status']] = 'OPEN';
+    var sp = q.spr, tt = q.tot;
+    r[PJ['Spread line (home)']] = sp ? sp.line : ''; r[PJ['Spread pick']] = sp ? sp.pick : ''; r[PJ['Spread side']] = sp ? sp.side : ''; r[PJ['Spread %']] = sp ? round_(sp.p, 4) : '';
+    r[PJ['Total line']] = tt ? tt.line : ''; r[PJ['Total pick']] = tt ? tt.pick : ''; r[PJ['Total side']] = tt ? tt.side : ''; r[PJ['Total %']] = tt ? round_(tt.p, 4) : '';
     r[PJ['Raw goals H']] = round_(q.x.rawLH, 3); r[PJ['Raw goals A']] = round_(q.x.rawLA, 3); r[PJ['Total correction']] = round_(q.x.biasT, 3);
     if (!(q.id in idx)) { idx[q.id] = L.rows.length; L.rows.push(r); }
   });
   writeLog_(L, PROJLOG_HDR.length);
 }
 
+/** Result of a line bet from the picked side's margin over the line (quarter lines split in two halves). */
+function lineResult_(m) {
+  var f = Math.round(m * 4) / 4, frac = Math.abs(f * 2 - Math.round(f * 2)) > 0.01;
+  var one = function (x) { return x > 0.01 ? 1 : x < -0.01 ? -1 : 0; };
+  var s = frac ? one(f - 0.25) + one(f + 0.25) : 2 * one(f);
+  return s === 2 ? 'WIN' : s === 1 ? 'HALF WIN' : s === 0 ? 'PUSH' : s === -1 ? 'HALF LOSS' : 'LOSS';
+}
 /** Settle a logged pick for a 1u stake (quarter lines settle as two half-stakes). */
 function settle_(r, hg, ag) {
   var m = r[PL['Market']], side = String(r[PL['Side']]), dec = amToDec_(r[PL['Odds taken']]), L = num_(r[PL['Line']]);
@@ -1919,6 +1946,9 @@ function gradeResults_(opts) {
       r[PJ['Market Brier']] = round_(pk.reduce(function (s, p, i) { return s + Math.pow(p - (i === o ? 1 : 0), 2); }, 0), 4);
     }
     r[PJ['Over 2.5 hit']] = f.hg + f.ag > 2.5 ? 1 : 0; r[PJ['Home won']] = o === 0 ? 1 : 0;
+    var sl = num_(r[PJ['Spread line (home)']]), tl = num_(r[PJ['Total line']]);
+    if (isFinite(sl) && r[PJ['Spread side']]) { var mg = f.hg - f.ag + sl; r[PJ['Spread result']] = lineResult_(r[PJ['Spread side']] === 'home' ? mg : -mg); }
+    if (isFinite(tl) && r[PJ['Total side']]) { var tg = f.hg + f.ag - tl; r[PJ['Total result']] = lineResult_(r[PJ['Total side']] === 'over' ? tg : -tg); }
     r[PJ['Status']] = 'GRADED'; n++;
   });
   writeLog_(PLg, PICKLOG_HDR.length); writeLog_(PJg, PROJLOG_HDR.length);
@@ -3524,8 +3554,16 @@ function renderProjResults_() {
   var open = rows.filter(function (r) { return r[PJ['Status']] === 'OPEN'; }).sort(function (a, b) { return koTime_(a[PJ['Kickoff ISO']]) < koTime_(b[PJ['Kickoff ISO']]) ? -1 : 1; });
   var pick = function (a) { var i = 0; for (var k = 1; k < 3; k++) if (a[k] > a[i]) i = k; return i; };
   var probs = function (r) { return { m: [num_(r[PJ['Home %']]), num_(r[PJ['Draw %']]), num_(r[PJ['Away %']])], k: [num_(r[PJ['Mkt Home %']]), num_(r[PJ['Mkt Draw %']]), num_(r[PJ['Mkt Away %']])] }; };
+  // right / wrong on a line call: half wins count as right, half losses as wrong, pushes are skipped
+  var lineOk = function (res) { res = String(res || ''); return /WIN/.test(res) ? true : /LOSS/.test(res) ? false : null; };
+  var goalsOk = function (r) {
+    if (r[PJ['Total result']] !== '' && r[PJ['Total result']] !== undefined) return lineOk(r[PJ['Total result']]);
+    var p25 = num_(r[PJ['Over 2.5 %']]), hit = num_(r[PJ['Over 2.5 hit']]);
+    return isFinite(p25) && isFinite(hit) ? (p25 >= 0.5) === (hit === 1) : null;
+  };
+  var pctOf = function (a, n) { return n ? Math.round(a / n * 100) + '%' : '—'; };
   function stats(list) {
-    var o = { n: list.length, hitM: 0, hitK: 0, nk: 0, o25: 0, o25n: 0, pm: 0, pk: 0, np: 0, wins: 0, losses: 0, gap: 0, ng: 0 };
+    var o = { n: list.length, hitM: 0, hitK: 0, nk: 0, o25: 0, o25n: 0, spW: 0, spN: 0, pm: 0, pk: 0, np: 0, wins: 0, losses: 0, gap: 0, ng: 0 };
     list.forEach(function (r) {
       var P = probs(r), out = { H: 0, D: 1, A: 2 }[r[PJ['Outcome']]];
       if (out !== undefined) {
@@ -3535,8 +3573,8 @@ function renderProjResults_() {
           o.np++; o.pm += P.m[out]; o.pk += P.k[out];
           var d = P.m[out] - P.k[out]; if (d > 0.02) o.wins++; else if (d < -0.02) o.losses++;
         }
-        var p25 = num_(r[PJ['Over 2.5 %']]), hit = num_(r[PJ['Over 2.5 hit']]);
-        if (isFinite(p25) && isFinite(hit)) { o.o25n++; if ((p25 >= 0.5) === (hit === 1)) o.o25++; }
+        var gk = goalsOk(r); if (gk !== null) { o.o25n++; if (gk) o.o25++; }
+        var sk = lineOk(r[PJ['Spread result']]); if (sk !== null) { o.spN++; if (sk) o.spW++; }
       }
       var mh = num_(r[PJ['Mkt goals H']]), ma = num_(r[PJ['Mkt goals A']]), h = num_(r[PJ['Proj goals H']]), a = num_(r[PJ['Proj goals A']]);
       if (isFinite(mh) && isFinite(h)) { o.ng++; o.gap += Math.abs((h - a) - (mh - ma)); }
@@ -3551,28 +3589,30 @@ function renderProjResults_() {
   }
   function closeness(g) { return !isFinite(g) ? { t: '—', tone: '' } : g <= 0.15 ? { t: 'Very close', tone: 'good' } : g <= 0.25 ? { t: 'Close', tone: '' } : { t: 'Far off', tone: 'amber' }; }
   var s = stats(graded), allS = stats(rows.filter(function (r) { return r[PJ['Status']] !== 'VOID'; }));
-  var W = [14, 120, 46, 210, 160, 80, 104, 96, 120, 96, 110, 110, 150], NL = W.length;
+  var W = [14, 120, 46, 210, 160, 80, 104, 170, 104, 96, 130, 96, 120, 110, 140], NL = W.length;
   var sh = ruSheet_(TAB.PROJRES, '#0891b2', 6);
   ruReset_(sh, NL + 1, 80 + rows.length + 40);
   W.forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
   sh.getRange(1, 2, 1, 8).merge().setValue('🎯  MODEL REPORT CARD').setFontSize(18).setFontWeight('bold');
-  sh.getRange(1, 10, 1, 4).merge().setValue('Updated ' + nowStr_()).setFontColor(RU.muted).setFontSize(9).setHorizontalAlignment('right');
+  sh.getRange(1, 12, 1, 4).merge().setValue('Updated ' + nowStr_()).setFontColor(RU.muted).setFontSize(9).setHorizontalAlignment('right');
   sh.setRowHeight(1, 40);
   var vb = vsBooks(s), cl = closeness(allS.gapA), vt;
   if (!s.n) vt = 'No games checked yet. ' + open.length + ' projected games are waiting to be played.';
   else vt = 'Over ' + s.n + ' finished game' + (s.n > 1 ? 's' : '') + ' the model picked the right result ' + s.hitM + ' time' + (s.hitM === 1 ? '' : 's') + ' (bookies\' favourite: ' + s.hitK + ')' +
-    (s.o25n ? ' and the right side of over/under 2.5 goals ' + s.o25 + ' of ' + s.o25n + '.' : '.') +
+    (s.spN ? ', the spread ' + s.spW + ' of ' + s.spN : '') + (s.o25n ? ' and the total ' + s.o25 + ' of ' + s.o25n + '.' : '.') +
     ' Compared with the bookies: ' + vb.t.toLowerCase() + (s.n < 50 ? '  (small sample — this settles down after ~100 games).' : '.');
   ruVerdict_(sh, 3, 2, NL - 1, vt, s.n ? vb.tone : '');
-  ruTiles_(sh, 5, 3, 2, [
+  ruTiles_(sh, 5, 2, 2, [
     { label: 'GAMES CHECKED', value: String(s.n), sub: open.length + ' still to play', tone: 'dark' },
     { label: 'PICKED THE RESULT', value: s.n ? Math.round(s.hitM / s.n * 100) + '%' : '—', sub: s.n ? s.hitM + ' of ' + s.n + ' · bookies\' fav ' + s.hitK + ' of ' + s.nk : 'home win / draw / away win' },
-    { label: 'OVER/UNDER 2.5 RIGHT', value: s.o25n ? Math.round(s.o25 / s.o25n * 100) + '%' : '—', sub: s.o25n ? s.o25 + ' of ' + s.o25n + ' games' : 'more or fewer than 2.5 goals' },
+    { label: 'SPREAD RIGHT', value: pctOf(s.spW, s.spN), sub: s.spN ? s.spW + ' of ' + s.spN + ' (pushes skipped)' : 'the side the model covers, at the market line' },
+    { label: 'TOTAL RIGHT', value: pctOf(s.o25, s.o25n), sub: s.o25n ? s.o25 + ' of ' + s.o25n + ' games' : 'over / under at the market line' },
     { label: 'VS THE BOOKIES', value: vb.t, sub: s.np ? 'real result: model ' + Math.round(s.avgPm * 100) + '% · bookies ' + Math.round(s.avgPk * 100) + '%' : 'who saw the real result coming', tone: vb.tone },
     { label: 'HOW CLOSE TO BOOKIES', value: cl.t, sub: isFinite(allS.gapA) ? 'avg ' + allS.gapA.toFixed(2) + ' goals apart' : 'goal-line distance', tone: cl.tone }
   ]);
   var bias = totalBias_(), bt = Object.keys(bias).filter(function (k) { return Math.abs(bias[k].c) >= 0.005; }).map(function (k) { return ((leagueBy_('code', k) || {}).name || k) + ' ' + (bias[k].c >= 0 ? '+' : '') + bias[k].c.toFixed(2); }).join(', ');
   ruHelp_(sh, 9, 2, NL - 1, 'HOW TO READ THIS', [
+    '• SPREAD / TOTAL RIGHT: the side of the market\'s spread and goal line that the model projects (half wins count as right, pushes are skipped).',
     '• PICKED THE RESULT: the model\'s most likely outcome (home win, draw or away win) vs what happened. Even the bookies only get ~50% because draws and upsets are common.',
     '• VS THE BOOKIES: for each game, what chance did the model give the result that actually happened, vs the chance the bookies gave it? Higher = it saw it coming better. "About even" is the goal — the bookies are very hard to beat.',
     '• HOW CLOSE TO BOOKIES: how far the model\'s goal projection sat from the betting line. Under 0.15 goals = very close (that is what you asked the model to do).',
@@ -3582,33 +3622,36 @@ function renderProjResults_() {
   // by league
   ruSection_(sh, 12, 2, NL - 1, 'BY LEAGUE');
   var lgs = {}; rows.forEach(function (r) { lgs[r[PJ['League']]] = 1; });
-  var cols = [{ h: '' }, { h: 'LEAGUE' }, { h: '' }, { h: 'GAMES CHECKED', align: 'center' }, { h: 'PICKED RESULT', align: 'center' }, { h: 'O/U 2.5', align: 'center' },
+  var cols = [{ h: '' }, { h: 'LEAGUE' }, { h: '' }, { h: 'GAMES CHECKED', align: 'center' }, { h: 'PICKED RESULT', align: 'center' }, { h: 'TOTAL', align: 'center' },
     { h: 'BOOKIES\' FAV WON', align: 'center' }, { h: 'MODEL CHANCE', align: 'center' }, { h: 'BOOKIES CHANCE', align: 'center' }, { h: 'STILL TO PLAY', align: 'center' },
-    { h: 'VS BOOKIES', align: 'center' }, { h: 'HOW CLOSE', align: 'center' }, { h: '' }];
+    { h: 'VS BOOKIES', align: 'center' }, { h: 'HOW CLOSE', align: 'center' }, { h: 'SPREAD', align: 'center' }];
   var bRows = [['All leagues', null]].concat(Object.keys(lgs).sort().map(function (k) { return [((leagueBy_('code', k) || {}).name || k), k]; })).map(function (g) {
     var sel = function (r) { return !g[1] || r[PJ['League']] === g[1]; };
     var a = stats(graded.filter(sel)), b = stats(rows.filter(sel)), v = vsBooks(a), c = closeness(b.gapA);
-    return { cells: ['', g[0], '', a.n, a.n ? ofPct_(a.hitM, a.n).replace(/\s+\(/, ' (') : '—', a.o25n ? Math.round(a.o25 / a.o25n * 100) + '%' : '—', a.nk ? Math.round(a.hitK / a.nk * 100) + '%' : '—',
-      a.np ? Math.round(a.avgPm * 100) + '%' : '—', a.np ? Math.round(a.avgPk * 100) + '%' : '—', open.filter(sel).length, v.t, c.t, ''], v: v, c: c, fw: g[1] ? 'normal' : 'bold' };
+    return { cells: ['', g[0], '', a.n, a.n ? ofPct_(a.hitM, a.n).replace(/\s+\(/, ' (') : '—', pctOf(a.o25, a.o25n), a.nk ? Math.round(a.hitK / a.nk * 100) + '%' : '—',
+      a.np ? Math.round(a.avgPm * 100) + '%' : '—', a.np ? Math.round(a.avgPk * 100) + '%' : '—', open.filter(sel).length, v.t, c.t, pctOf(a.spW, a.spN)], v: v, c: c, fw: g[1] ? 'normal' : 'bold' };
   });
   var tc = function (tone) { return tone === 'good' ? { bg: RU.good, fc: RU.goodT, fw: 'bold' } : tone === 'amber' ? { bg: RU.amber, fc: RU.amberT, fw: 'bold' } : null; };
-  var r0 = ruTable_(sh, 13, 1, cols, bRows, function (r, j) { if (j === 0 || j === 12) return { bg: RU.bg }; if (j === 10) return tc(r.v.tone); if (j === 11) return tc(r.c.tone); });
+  var r0 = ruTable_(sh, 13, 1, cols, bRows, function (r, j) { if (j === 0) return { bg: RU.bg }; if (j === 10) return tc(r.v.tone); if (j === 11) return tc(r.c.tone); });
   // game tables
   var gCols = [{ h: '' }, { h: 'KICKOFF (ET)' }, { h: 'LG', align: 'center' }, { h: 'MATCH' }, { h: 'MODEL SAID' }, { h: 'FINAL SCORE', align: 'center' }, { h: 'RIGHT RESULT?', align: 'center' },
-    { h: 'PROJ SCORE', align: 'center' }, { h: 'GOALS CALL', align: 'center' }, { h: 'GOALS RIGHT?', align: 'center' }, { h: 'MODEL GAVE IT', align: 'center' }, { h: 'BOOKIES GAVE IT', align: 'center' }, { h: 'WHO WAS CLOSER', align: 'center' }];
+    { h: 'SPREAD CALL' }, { h: 'SPREAD RIGHT?', align: 'center' }, { h: 'PROJ SCORE', align: 'center' }, { h: 'GOALS CALL', align: 'center' }, { h: 'GOALS RIGHT?', align: 'center' }, { h: 'MODEL GAVE IT', align: 'center' }, { h: 'BOOKIES GAVE IT', align: 'center' }, { h: 'WHO WAS CLOSER', align: 'center' }];
   var uCols = [{ h: '' }, { h: 'KICKOFF (ET)' }, { h: 'LG', align: 'center' }, { h: 'MATCH' }, { h: 'MODEL SAYS' }, { h: 'PROJ SCORE', align: 'center' }, { h: 'MODEL H / D / A', align: 'center' },
-    { h: 'BOOKIES H / D / A', align: 'center' }, { h: 'GOALS CALL', align: 'center' }, { h: '' }, { h: 'AGREES WITH BOOKIES?', align: 'center' }, { h: '' }, { h: '' }];
+    { h: 'SPREAD CALL' }, { h: 'BOOKIES H / D / A', align: 'center' }, { h: '' }, { h: 'GOALS CALL', align: 'center' }, { h: '' }, { h: 'AGREES WITH BOOKIES?', align: 'center' }, { h: '' }, { h: '' }];
   var nm = function (r, i) { return i === 0 ? r[PJ['Home']] : i === 2 ? r[PJ['Away']] : 'Draw'; };
-  var goalsCall = function (r) { var p = num_(r[PJ['Over 2.5 %']]); return isFinite(p) ? (p >= 0.5 ? 'Over 2.5 (' + Math.round(p * 100) + '%)' : 'Under 2.5 (' + Math.round((1 - p) * 100) + '%)') : ''; };
+  var sprCall = function (r) { var p = num_(r[PJ['Spread %']]); return r[PJ['Spread pick']] ? r[PJ['Spread pick']] + ' (' + Math.round(p * 100) + '%)' : '—'; };
+  var goalsCall = function (r) {
+    var tp = num_(r[PJ['Total %']]); if (r[PJ['Total pick']]) return r[PJ['Total pick']] + ' (' + Math.round(tp * 100) + '%)';
+    var p = num_(r[PJ['Over 2.5 %']]); return isFinite(p) ? (p >= 0.5 ? 'Over 2.5 (' + Math.round(p * 100) + '%)' : 'Under 2.5 (' + Math.round((1 - p) * 100) + '%)') : ''; };
   var projScore = function (r) { var h = num_(r[PJ['Proj goals H']]), a = num_(r[PJ['Proj goals A']]); return isFinite(h) ? h.toFixed(1) + ' – ' + a.toFixed(1) : ''; };
   var said = function (r, P) { var c = pick(P.m); return (c === 1 ? 'Draw' : nm(r, c) + ' win') + ' (' + Math.round(P.m[c] * 100) + '%)'; };
   var gradedRow = function (r) {
     var P = probs(r), out = { H: 0, D: 1, A: 2 }[r[PJ['Outcome']]], ok = pick(P.m) === out;
-    var p25 = num_(r[PJ['Over 2.5 %']]), hit = num_(r[PJ['Over 2.5 hit']]), gOk = isFinite(p25) && isFinite(hit) ? ((p25 >= 0.5) === (hit === 1)) : null;
+    var gOk = goalsOk(r), sRes = String(r[PJ['Spread result']] || ''), sOk = lineOk(sRes);
     var pm = P.m[out], pk = P.k[out], d = isFinite(pk) ? pm - pk : NaN;
     var who = !isFinite(d) ? '—' : d > 0.02 ? '✅ Model' : d < -0.02 ? '❌ Bookies' : '➖ Even';
     return { cells: ['', koLabel_(r[PJ['Kickoff (ET)']], r[PJ['Kickoff ISO']]), r[PJ['League']], r[PJ['Home']] + ' vs ' + r[PJ['Away']], said(r, P), r[PJ['HG']] + ' – ' + r[PJ['AG']],
-      ok ? '✅ Yes' : '❌ No', projScore(r), goalsCall(r), gOk === null ? '' : gOk ? '✅ Yes' : '❌ No', Math.round(pm * 100) + '%', isFinite(pk) ? Math.round(pk * 100) + '%' : '—', who], ok: ok, gOk: gOk, d: d };
+      ok ? '✅ Yes' : '❌ No', sprCall(r), sOk === null ? (sRes === 'PUSH' ? '➖ Push' : '') : (sOk ? '✅ ' : '❌ ') + sRes.charAt(0) + sRes.slice(1).toLowerCase(), projScore(r), goalsCall(r), gOk === null ? '' : gOk ? '✅ Yes' : '❌ No', Math.round(pm * 100) + '%', isFinite(pk) ? Math.round(pk * 100) + '%' : '—', who], ok: ok, gOk: gOk, sOk: sOk, d: d };
   };
   var upRow = function (r) {
     var P = probs(r), agree = '—';
@@ -3618,20 +3661,22 @@ function renderProjResults_() {
       agree = big <= 0.03 ? '✅ Yes' : big <= 0.06 ? 'Mostly' : '⚠️ Likes ' + (mx === 1 ? 'the draw' : nm(r, mx)) + ' more';
     }
     var f = function (a) { return a.map(function (x) { return Math.round(x * 100); }).join(' / '); };
-    return { cells: ['', koLabel_(r[PJ['Kickoff (ET)']], r[PJ['Kickoff ISO']]), r[PJ['League']], r[PJ['Home']] + ' vs ' + r[PJ['Away']], said(r, P), projScore(r), f(P.m), isFinite(P.k[0]) ? f(P.k) : '—', goalsCall(r), '', agree, '', ''], agree: agree };
+    return { cells: ['', koLabel_(r[PJ['Kickoff (ET)']], r[PJ['Kickoff ISO']]), r[PJ['League']], r[PJ['Home']] + ' vs ' + r[PJ['Away']], said(r, P), projScore(r), f(P.m), sprCall(r), isFinite(P.k[0]) ? f(P.k) : '—', '', goalsCall(r), '', agree, '', ''], agree: agree };
   };
   var yes = { bg: RU.good, fc: RU.goodT, fw: 'bold' }, no = { bg: RU.bad, fc: RU.badT, fw: 'bold' };
   var gStyle = function (o, j) {
     if (j === 0) return { bg: RU.bg };
     if (j === 3 || j === 5) return { fw: 'bold' };
     if (j === 6) return o.ok ? yes : no;
-    if (j === 9 && o.gOk !== null) return o.gOk ? yes : no;
-    if (j === 12 && isFinite(o.d)) return o.d > 0.02 ? yes : o.d < -0.02 ? { bg: RU.amber, fc: RU.amberT, fw: 'bold' } : { fc: RU.muted };
+    if (j === 7) return { fw: 'bold' };
+    if (j === 8 && o.sOk !== null) return o.sOk ? yes : no;
+    if (j === 11 && o.gOk !== null) return o.gOk ? yes : no;
+    if (j === 14 && isFinite(o.d)) return o.d > 0.02 ? yes : o.d < -0.02 ? { bg: RU.amber, fc: RU.amberT, fw: 'bold' } : { fc: RU.muted };
   };
   var uStyle = function (o, j) {
-    if (j === 0 || j === 9 || j >= 11) return { bg: RU.bg };
-    if (j === 3) return { fw: 'bold' };
-    if (j === 10) return /Yes/.test(o.agree) ? { fc: RU.goodT, fw: 'bold' } : /Likes/.test(o.agree) ? { bg: RU.amber, fc: RU.amberT, fw: 'bold' } : null;
+    if (j === 0 || j === 9 || j === 11 || j >= 13) return { bg: RU.bg };
+    if (j === 3 || j === 7) return { fw: 'bold' };
+    if (j === 12) return /Yes/.test(o.agree) ? { fc: RU.goodT, fw: 'bold' } : /Likes/.test(o.agree) ? { bg: RU.amber, fc: RU.amberT, fw: 'bold' } : null;
   };
   var row = r0 + 1;
   ruSection_(sh, row, 2, NL - 1, 'FINISHED GAMES  ·  ' + graded.length + '  (newest first)');
