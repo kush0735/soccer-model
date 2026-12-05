@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.6.1 (2026-12-05)';
+var SCRIPT_VERSION = 'v2.7 (2026-12-05)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -34,7 +34,7 @@ function leagueBy_(field, v) { for (var i = 0; i < LEAGUES.length; i++) if (LEAG
 
 var TAB = {
   PICKS: 'Picks', PROJ: 'Projections', GAMES: 'Games', RATINGS: 'Ratings', ADJ: 'Adjustments',
-  PICKLOG: '_Picks Log', PROJLOG: '_Projections Log', PICKRES: 'Picks Results', PROJRES: 'Projections Results', CAL: 'Calibration', MATCHES: 'Matches',
+  PICKLOG: '_Picks Log', PROJLOG: '_Projections Log', PICKRES: 'Picks Results', PROJRES: 'Projections Results', VALLOG: '_Value Log', VALRES: 'Value Bets Results', CAL: 'Calibration', MATCHES: 'Matches',
   MAP: 'TeamMap', SETTINGS: 'Settings', LOG: 'Log', QUICK: 'Quick Board', INS: 'Match Insights', INJ: 'Injuries', ARCH: 'H2H Archive', SNAP: 'Market Snapshots'
 };
 
@@ -1751,7 +1751,7 @@ function readLog_(name, ncol) {
 function writeLog_(L, ncol) {
   if (!L.rows.length) return;
   if (L.sh.getMaxRows() < LOG_FIRST + L.rows.length) L.sh.insertRowsAfter(L.sh.getMaxRows(), LOG_FIRST + L.rows.length - L.sh.getMaxRows());
-  var hdr = ncol === PICKLOG_HDR.length ? PICKLOG_HDR : PROJLOG_HDR;
+  var hdr = ncol === PICKLOG_HDR.length ? PICKLOG_HDR : ncol === VLOG_HDR.length ? VLOG_HDR : PROJLOG_HDR;
   ['Kickoff (ET)', 'Kickoff ISO', 'Logged (ET)', 'Final score'].forEach(function (h) {   // keep these as text so Sheets doesn't turn them into dates
     var c = hdr.indexOf(h); if (c >= 0) L.sh.getRange(LOG_FIRST, c + 1, L.rows.length, 1).setNumberFormat('@');
   });
@@ -1850,7 +1850,7 @@ function gradeResults_(opts) {
   opts = opts || {};
   var PLg = readLog_(TAB.PICKLOG, PICKLOG_HDR.length), PJg = readLog_(TAB.PROJLOG, PROJLOG_HDR.length), now = Date.now();
   var pending = PLg.rows.some(function (r) { return r[PL['Status']] === 'OPEN'; }) || PJg.rows.some(function (r) { return r[PJ['Status']] === 'OPEN'; });
-  if (!pending) return 0;
+  if (!pending && !valuePending_()) return 0;
   var finals = {};
   readMatches_().forEach(function (r) {
     if (isFinite(num_(r[MC['HG']]))) finals[r[MC['Key']]] = { hg: num_(r[MC['HG']]), ag: num_(r[MC['AG']]), row: r };
@@ -1922,6 +1922,7 @@ function gradeResults_(opts) {
     r[PJ['Status']] = 'GRADED'; n++;
   });
   writeLog_(PLg, PICKLOG_HDR.length); writeLog_(PJg, PROJLOG_HDR.length);
+  try { n += gradeValue_(lookup); } catch (e) { log_('Value bets grading: ' + (e && e.stack ? e.stack : e)); }
   var waiting = PLg.rows.filter(function (r) { return r[PL['Status']] === 'OPEN' && new Date(r[PL['Kickoff ISO']]).getTime() < now - 110 * 60000; }).length +
     PJg.rows.filter(function (r) { return r[PJ['Status']] === 'OPEN' && new Date(r[PJ['Kickoff ISO']]).getTime() < now - 110 * 60000; }).length;
   var msg = 'Grading: ' + n + ' rows graded; ' + waiting + ' finished games still waiting for a final score.' + liveMsg;
@@ -2440,6 +2441,7 @@ function writeValueBets_(sh, row0, proj, T, N) {
     valueBets_(q).forEach(function (b) { b.q = q; L.push(b); });
   });
   L = L.filter(function (b) { return b.p >= 0.58; }).sort(function (a, b) { return b.p - a.p; }).slice(0, 25);
+  try { logValueBets_(L); } catch (e) { log_('Value bets log: ' + (e && e.stack ? e.stack : e)); }
   // columns laid over the Quick Board grid: [title, first column, number of columns merged, align]
   var C = [['Game (home vs away)', 1, 1, 'left'], ['League', 2, 1, 'center'], ['Date and time (ET)', 3, 1, 'left'], ['Market', 4, 1, 'left'],
     ['Pick', 5, 3, 'left'], ['Projection', 8, 1, 'center'], ['Model %', 9, 1, 'center'], ['Fair odds', 10, 1, 'center'], ['Bet only if your book pays better than', 11, 2, 'center']];
@@ -3644,6 +3646,7 @@ function renderProjResults_() {
 function renderResults_() {
   try { renderPicksResults_(); } catch (e) { log_('Picks Results view: ' + (e && e.stack ? e.stack : e)); }
   try { renderProjResults_(); } catch (e) { log_('Projections Results view: ' + (e && e.stack ? e.stack : e)); }
+  try { renderValueResults_(); } catch (e) { log_('Value Bets Results view: ' + (e && e.stack ? e.stack : e)); }
 }
 
 /** Sheets can turn logged kickoff text into real dates; show both forms the same way. */
@@ -4050,16 +4053,185 @@ function valueBets_(q) {
     var line = Math.max(0.5, Math.round(t[2] - 0.5) + 0.5), over = 0;
     for (var i = 0; i < MG; i++) for (var j = 0; j < MG; j++) if ((t[0] === 0 ? i : j) > line) over += M[i * MG + j];
     var side = over >= 0.5 ? 'Over' : 'Under', pr = Math.max(over, 1 - over);
-    out.push({ market: 'Team total', pick: t[1] + ' ' + side + ' ' + line, p: pr, proj: (t[0] === 0 ? q.x.lh : q.x.la).toFixed(2) + ' goals' });
+    out.push({ market: 'Team total', pick: t[1] + ' ' + side + ' ' + line, p: pr, proj: (t[0] === 0 ? q.x.lh : q.x.la).toFixed(2) + ' goals',
+      subj: t[0] === 0 ? 'home' : 'away', stat: 'goals', side: side, line: line });
   });
   var c = expCorners_(q.lg, q.home, q.away);
   if (c) {
     var m = c.h + c.a, line = Math.max(0.5, Math.round(m - 0.5) + 0.5), po = nbOver_(m, c.phi, line);
-    out.push({ market: 'Corners', pick: (po >= 0.5 ? 'Over ' : 'Under ') + line + ' corners', p: Math.max(po, 1 - po), proj: m.toFixed(1) + ' (' + c.h.toFixed(1) + '-' + c.a.toFixed(1) + ')' });
-    [[q.home, c.h], [q.away, c.a]].forEach(function (t) {
+    out.push({ market: 'Corners', pick: (po >= 0.5 ? 'Over ' : 'Under ') + line + ' corners', p: Math.max(po, 1 - po), proj: m.toFixed(1) + ' (' + c.h.toFixed(1) + '-' + c.a.toFixed(1) + ')',
+      subj: 'total', stat: 'corners', side: po >= 0.5 ? 'Over' : 'Under', line: line });
+    [[q.home, c.h, 'home'], [q.away, c.a, 'away']].forEach(function (t) {
       var L = Math.max(0.5, Math.round(t[1] - 0.5) + 0.5), pt = nbOver_(t[1], c.phi, L);
-      out.push({ market: 'Team corners', pick: t[0] + (pt >= 0.5 ? ' Over ' : ' Under ') + L + ' corners', p: Math.max(pt, 1 - pt), proj: t[1].toFixed(1) });
+      out.push({ market: 'Team corners', pick: t[0] + (pt >= 0.5 ? ' Over ' : ' Under ') + L + ' corners', p: Math.max(pt, 1 - pt), proj: t[1].toFixed(1),
+        subj: t[2], stat: 'corners', side: pt >= 0.5 ? 'Over' : 'Under', line: L });
     });
   }
   return out;
+}
+/* =====================================================================
+ *  VALUE BETS LOG + GRADING + TRACKER ("Value Bets Results" tab)
+ *  Every value bet shown on the Quick Board is logged once per game / market / team.
+ *  Until kickoff its line and model % follow the latest projection (the last one before
+ *  kickoff is the one graded). Graded from football-data results (goals and corners).
+ *  No odds are taken, so profit is shown at a typical -115 price; the honest test is
+ *  whether the hit rate keeps up with the model's own %.
+ * ===================================================================== */
+var VLOG_HDR = ['Logged (ET)', 'Key', 'Event ID', 'League', 'Kickoff (ET)', 'Kickoff ISO', 'Home', 'Away', 'Market', 'Pick', 'Subject', 'Stat', 'Side', 'Line',
+  'Model %', 'Fair odds', 'Projection', 'Actual', 'Result', 'Status'];
+var VL = {}; VLOG_HDR.forEach(function (h, i) { VL[h] = i; });
+var VALUE_PRICE = 1 + 100 / 115;   // -115
+
+function ensureValueLog_() {
+  var ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(TAB.VALLOG);
+  if (!sh) {
+    sh = ss.insertSheet(TAB.VALLOG);
+    sh.getRange(1, 1).setValue('Raw log used by the script - do not edit. The readable version is on the "' + TAB.VALRES + '" tab.');
+    sh.getRange(3, 1, 1, VLOG_HDR.length).setValues([VLOG_HDR]).setFontWeight('bold');
+    sh.hideSheet();
+  }
+  return sh;
+}
+
+function logValueBets_(list) {
+  ensureValueLog_();
+  var L = readLog_(TAB.VALLOG, VLOG_HDR.length), idx = {}, now = Date.now(), changed = false;
+  L.rows.forEach(function (r, i) { idx[r[VL['Key']]] = i; });
+  list.forEach(function (b) {
+    var q = b.q, id = q.id || (q.lg + '|' + q.home + '|' + q.away), key = id + '|' + b.market + '|' + b.subj;
+    if (new Date(q.iso).getTime() <= now) return;
+    var row = [nowStr_(), key, id, q.lg, q.kick, q.iso, q.home, q.away, b.market, b.pick, b.subj, b.stat, b.side, b.line,
+      round_(b.p, 4), fairAm_(b.p), b.proj, '', '', 'OPEN'];
+    if (key in idx) {
+      var old = L.rows[idx[key]];
+      if (old[VL['Status']] !== 'OPEN') return;
+      row[VL['Logged (ET)']] = old[VL['Logged (ET)']];   // keep first-logged time, refresh line and % until kickoff
+      L.rows[idx[key]] = row;
+    } else { idx[key] = L.rows.length; L.rows.push(row); }
+    changed = true;
+  });
+  if (changed) writeLog_(L, VLOG_HDR.length);
+}
+
+function valuePending_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(TAB.VALLOG);
+  if (!sh || sh.getLastRow() < LOG_FIRST) return false;
+  return sh.getRange(LOG_FIRST, VL['Status'] + 1, sh.getLastRow() - LOG_FIRST + 1, 1).getValues().some(function (r) { return r[0] === 'OPEN'; });
+}
+
+/** Grade OPEN value bets. lookup(lg, iso, home, away) -> {hg, ag, row} | {void:true} | null. */
+function gradeValue_(lookup) {
+  if (!SpreadsheetApp.getActive().getSheetByName(TAB.VALLOG)) return 0;
+  var L = readLog_(TAB.VALLOG, VLOG_HDR.length), n = 0;
+  L.rows.forEach(function (r) {
+    if (r[VL['Status']] !== 'OPEN') return;
+    var f = lookup(String(r[VL['League']]), r[VL['Kickoff ISO']], String(r[VL['Home']]), String(r[VL['Away']]));
+    if (!f) return;
+    if (f.void) { r[VL['Result']] = 'VOID'; r[VL['Status']] = 'GRADED'; n++; return; }
+    var subj = String(r[VL['Subject']]), stat = String(r[VL['Stat']]), x;
+    if (stat === 'goals') x = subj === 'home' ? f.hg : subj === 'away' ? f.ag : f.hg + f.ag;
+    else {
+      var hc = f.row ? num_(f.row[MC['H corners']]) : NaN, ac = f.row ? num_(f.row[MC['A corners']]) : NaN;
+      if (!isFinite(hc) || !isFinite(ac)) {           // live score only: wait for football-data's corner counts (void after 21 days)
+        if (Date.now() - koTime_(r[VL['Kickoff ISO']]) > 21 * 864e5) { r[VL['Result']] = 'VOID'; r[VL['Status']] = 'GRADED'; n++; }
+        return;
+      }
+      x = subj === 'home' ? hc : subj === 'away' ? ac : hc + ac;
+    }
+    var line = num_(r[VL['Line']]), over = x > line;
+    var win = String(r[VL['Side']]) === 'Over' ? over : x < line;
+    r[VL['Actual']] = x; r[VL['Result']] = x === line ? 'PUSH' : win ? 'WIN' : 'LOSS'; r[VL['Status']] = 'GRADED'; n++;
+  });
+  if (n) writeLog_(L, VLOG_HDR.length);
+  return n;
+}
+
+function renderValueResults_() {
+  var shLog = SpreadsheetApp.getActive().getSheetByName(TAB.VALLOG);
+  var rows = shLog ? readLog_(TAB.VALLOG, VLOG_HDR.length).rows.filter(function (r) { return r[VL['Key']] !== ''; }) : [];
+  var graded = rows.filter(function (r) { return r[VL['Status']] === 'GRADED' && r[VL['Result']] !== 'VOID'; })
+    .sort(function (a, b) { return koTime_(a[VL['Kickoff ISO']]) < koTime_(b[VL['Kickoff ISO']]) ? 1 : -1; });
+  var open = rows.filter(function (r) { return r[VL['Status']] === 'OPEN'; })
+    .sort(function (a, b) { return koTime_(a[VL['Kickoff ISO']]) < koTime_(b[VL['Kickoff ISO']]) ? -1 : 1; });
+  function stats(list) {
+    var o = { n: 0, w: 0, l: 0, p: 0, exp: 0, u: 0 };
+    list.forEach(function (r) {
+      var res = r[VL['Result']]; if (res === 'VOID') return;
+      o.n++;
+      if (res === 'WIN') { o.w++; o.u += VALUE_PRICE - 1; } else if (res === 'LOSS') { o.l++; o.u -= 1; } else o.p++;
+      if (res !== 'PUSH') o.exp += num_(r[VL['Model %']]) || 0;
+    });
+    o.hit = (o.w + o.l) ? o.w / (o.w + o.l) : NaN; o.expHit = (o.w + o.l) ? o.exp / (o.w + o.l) : NaN; o.roi = o.n ? o.u / o.n : NaN;
+    return o;
+  }
+  var s = stats(graded);
+  var W = [14, 112, 46, 220, 110, 190, 76, 76, 100, 70, 80, 90], NL = W.length;
+  var sh = ruSheet_(TAB.VALRES, '#7c3aed', 7);
+  ruReset_(sh, NL + 1, 60 + rows.length);
+  W.forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.getRange(1, 2, 1, 7).merge().setValue('💎  VALUE BETS — TRACKER').setFontSize(18).setFontWeight('bold');
+  sh.getRange(1, 9, 1, 4).merge().setValue('Updated ' + nowStr_()).setFontColor(RU.muted).setFontSize(9).setHorizontalAlignment('right');
+  sh.setRowHeight(1, 40);
+  var cal = s.w + s.l ? s.hit - s.expHit : NaN, vt, tone;
+  if (!s.n) { vt = 'No value bets settled yet. ' + open.length + ' waiting on games to finish (team totals and corners from the Quick Board).'; tone = ''; }
+  else {
+    vt = s.n + ' value bets settled: ' + s.w + ' won, ' + s.l + ' lost' + (s.p ? ', ' + s.p + ' push' : '') + ' (' + Math.round(s.hit * 100) + '% hit rate vs the model\'s ' + Math.round(s.expHit * 100) + '%).' +
+      (Math.abs(cal) < 0.03 ? ' Right on target so far.' : cal > 0 ? ' Hitting more often than the model expected.' : ' Hitting less often than the model expected.') + (s.n < 50 ? '  Small sample - judge after 50+.' : '');
+    tone = cal >= 0 ? 'good' : cal < -0.05 ? 'bad' : 'amber';
+  }
+  ruVerdict_(sh, 3, 2, NL - 1, vt, tone);
+  ruTiles_(sh, 5, 3, 2, [
+    { label: 'SETTLED', value: String(s.n), sub: open.length + ' still to play', tone: 'dark' },
+    { label: 'WON – LOST', value: s.w + ' – ' + s.l, sub: (s.p ? s.p + ' push · ' : '') + (isFinite(s.hit) ? Math.round(s.hit * 100) + '% hit' : 'no results yet') },
+    { label: 'MODEL EXPECTED', value: isFinite(s.expHit) ? Math.round(s.expHit * 100) + '%' : '—', sub: 'average model % of these bets' },
+    { label: 'HIT RATE VS MODEL', value: isFinite(cal) ? (cal >= 0 ? '+' : '') + Math.round(cal * 100) + ' pts' : '—', sub: 'positive = beating its own %', tone: isFinite(cal) ? (cal >= 0 ? 'good' : cal < -0.05 ? 'bad' : 'amber') : '' },
+    { label: 'PROFIT AT -115', value: s.n ? fmtU_(s.u) : '—', sub: 'if every bet was at a typical -115', tone: s.u > 0 ? 'good' : s.u < 0 ? 'bad' : '' }
+  ]);
+  ruHelp_(sh, 9, 2, NL - 1, 'HOW TO READ THIS', [
+    '• These are the team-total and corner leans from the Quick Board (model only). The last line and % before kickoff are the ones graded.',
+    '• HIT RATE VS MODEL: the model says e.g. 62% - over many bets it should win about 62%. Above that = the model is sharper than it thinks.',
+    '• PROFIT AT -115 assumes you got a typical price. Your real result depends on the odds you take: only bet when the book pays more than the fair odds.'
+  ]);
+  ruSection_(sh, 12, 2, NL - 1, 'BY MARKET');
+  var groups = [['All', function () { return true; }], ['Team total (goals)', function (r) { return r[VL['Market']] === 'Team total'; }],
+    ['Total corners', function (r) { return r[VL['Market']] === 'Corners'; }], ['Team corners', function (r) { return r[VL['Market']] === 'Team corners'; }],
+    ['Over', function (r) { return r[VL['Side']] === 'Over'; }], ['Under', function (r) { return r[VL['Side']] === 'Under'; }]];
+  var lgs = {}; rows.forEach(function (r) { lgs[r[VL['League']]] = 1; });
+  Object.keys(lgs).sort().forEach(function (lg) { groups.push([((leagueBy_('code', lg) || {}).name || lg), function (r) { return r[VL['League']] === lg; }]); });
+  var bCols = [{ h: '' }, { h: 'GROUP' }, { h: '' }, { h: 'SETTLED', align: 'center' }, { h: 'WON – LOST', align: 'center' }, { h: 'HIT RATE', align: 'center' },
+    { h: 'MODEL %', align: 'center' }, { h: 'VS MODEL', align: 'center' }, { h: 'PROFIT AT -115', align: 'center' }, { h: 'OPEN', align: 'center' }, { h: '' }, { h: '' }];
+  var bRows = groups.map(function (g) {
+    var x = stats(graded.filter(g[1])), d = x.hit - x.expHit;
+    return { cells: ['', g[0], '', x.n, x.w + ' – ' + x.l + (x.p ? ' – ' + x.p : ''), isFinite(x.hit) ? Math.round(x.hit * 100) + '%' : '—', isFinite(x.expHit) ? Math.round(x.expHit * 100) + '%' : '—',
+      isFinite(d) ? (d >= 0 ? '+' : '') + Math.round(d * 100) + ' pts' : '—', x.n ? fmtU_(x.u) : '—', open.filter(g[1]).length, '', ''], d: d, u: x.u, fw: g[0] === 'All' ? 'bold' : 'normal' };
+  });
+  var r0 = ruTable_(sh, 13, 1, bCols, bRows, function (o, j) {
+    if (j === 0 || j >= 10) return { bg: RU.bg };
+    if (j === 7 && isFinite(o.d)) return { fc: o.d >= 0 ? RU.goodT : RU.badT, fw: 'bold' };
+    if (j === 8 && o.u) return { fc: o.u > 0 ? RU.goodT : RU.badT, fw: 'bold' };
+  });
+  for (var mr = 13; mr < r0; mr++) sh.getRange(mr, 2, 1, 2).merge();   // group names get two columns so nothing is cut off
+  var lCols = [{ h: '' }, { h: 'KICKOFF (ET)' }, { h: 'LG', align: 'center' }, { h: 'MATCH' }, { h: 'MARKET' }, { h: 'PICK' }, { h: 'MODEL %', align: 'center' },
+    { h: 'FAIR ODDS', align: 'center' }, { h: 'PROJECTION', align: 'center' }, { h: 'ACTUAL', align: 'center' }, { h: 'RESULT', align: 'center' }, { h: 'AT -115', align: 'center' }];
+  var lRow = function (r) {
+    var res = String(r[VL['Result']] || '');
+    return { cells: ['', koLabel_(r[VL['Kickoff (ET)']], r[VL['Kickoff ISO']]), r[VL['League']], r[VL['Home']] + ' vs ' + r[VL['Away']], r[VL['Market']], r[VL['Pick']],
+      Math.round((num_(r[VL['Model %']]) || 0) * 100) + '%', r[VL['Fair odds']], String(r[VL['Projection']]), r[VL['Actual']] === '' ? '' : String(r[VL['Actual']]), res || 'NOT PLAYED',
+      res === 'WIN' ? fmtU_(VALUE_PRICE - 1) : res === 'LOSS' ? '-1.00u' : res ? '0.00u' : ''], res: res };
+  };
+  var lStyle = function (o, j) {
+    if (j === 0) return { bg: RU.bg };
+    if (j === 5) return { fw: 'bold' };
+    if (j === 10) return o.res === 'WIN' ? { bg: RU.good, fc: RU.goodT, fw: 'bold' } : o.res === 'LOSS' ? { bg: RU.bad, fc: RU.badT, fw: 'bold' } : o.res ? { bg: '#f3f4f6', fc: RU.muted, fw: 'bold' } : { bg: RU.blue, fc: RU.blueT, fw: 'bold' };
+    if (j === 11 && o.res) return { fc: o.res === 'WIN' ? RU.goodT : o.res === 'LOSS' ? RU.badT : RU.muted, fw: 'bold' };
+  };
+  var row = r0 + 1;
+  ruSection_(sh, row, 2, NL - 1, 'WAITING  ·  ' + open.length + '  (line and % follow the projection until kickoff)');
+  row = ruTable_(sh, row + 1, 1, lCols, open.map(lRow), lStyle);
+  if (!open.length) { sh.getRange(row, 2, 1, NL - 1).merge().setValue('Nothing waiting.').setFontColor(RU.muted).setFontStyle('italic'); row++; }
+  row++;
+  ruSection_(sh, row, 2, NL - 1, 'SETTLED  ·  ' + graded.length + '  (newest first)');
+  row = ruTable_(sh, row + 1, 1, lCols, graded.map(lRow), lStyle);
+  if (!graded.length) sh.getRange(row, 2, 1, NL - 1).merge().setValue('Settles after full time once football-data posts goals and corners (usually by the next morning).').setFontColor(RU.muted).setFontStyle('italic');
+  sh.setFrozenRows(1);
 }
