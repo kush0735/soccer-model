@@ -21,7 +21,7 @@
  * ===================================================================== */
 
 var TZ = 'America/New_York';
-var SCRIPT_VERSION = 'v2.4 (2026-12-04)';
+var SCRIPT_VERSION = 'v2.5 (2026-12-05)';
 
 var LEAGUES = [
   { code: 'EPL', name: 'Premier League', fd: 'E0', espn: 'eng.1', us: 'EPL', oddsApi: 'soccer_epl', color: '#3d195b' },
@@ -1470,10 +1470,13 @@ function projectGames_(games, R) {
     // candidate bets at the book's prices (fall back to sharp prices if the book has none)
     var px = okOdds_([dk.h, dk.d, dk.a]) ? dk : sh, book = px === dk ? dk.src : 'Sharp';
     var bets = [];
+    // Picks follow the projection: winner = the result the model makes most likely, spread = the side the
+    // model covers more often, total = over/under by the model. Value (EV) only decides BET / LEAN / PASS.
+    var projWin = p[0] >= p[1] && p[0] >= p[2] ? 0 : p[2] >= p[1] ? 2 : 1;
     if (okOdds_([px.h, px.d, px.a])) {
       [['ML', home + ' ML', p[0], nv[0], px.h, 0], ['ML', 'Draw', p[1], nv[1], px.d, 1], ['ML', away + ' ML', p[2], nv[2], px.a, 2]].forEach(function (b) {
         var s = pc3 ? scoreV2_(pc3[b[5]], b[3], b[4], 0, cfg) : scoreBet_(b[2], b[3], b[4], 0, rel, cfg);
-        if (s) { s.market = b[0]; s.pick = b[1]; s.line = ''; s.side = b[1]; s.book = px === dk ? srcPick_(dk.src, b[5]) : 'Sharp'; bets.push(s); }
+        if (s && b[5] === projWin) { s.market = b[0]; s.pick = b[1]; s.line = ''; s.side = b[1]; s.book = px === dk ? srcPick_(dk.src, b[5]) : 'Sharp'; bets.push(s); }
       });
     }
     var spx = okOdds_([dk.ahH, dk.ahA]) && isFinite(dk.ahL) ? dk : sh;
@@ -1483,8 +1486,8 @@ function projectGames_(games, R) {
       else { sH = scoreBet_(sm, smk, spx.ahH, wl[2], rel, cfg); sA = scoreBet_(1 - sm, isFinite(smk) ? 1 - smk : NaN, spx.ahA, wl[2], rel, cfg); }
       var sBook = spx === dk ? dk.srcS : 'Sharp';
       if (sH) sH.book = srcPick_(sBook, 0); if (sA) sA.book = srcPick_(sBook, 1);
-      if (sH) { sH.market = 'Spread'; sH.pick = home + ' ' + fmtLine_(L); sH.line = L; sH.side = 'home'; bets.push(sH); }
-      if (sA) { sA.market = 'Spread'; sA.pick = away + ' ' + fmtLine_(-L); sA.line = -L; sA.side = 'away'; bets.push(sA); }
+      if (sH && sm >= 0.5) { sH.market = 'Spread'; sH.pick = home + ' ' + fmtLine_(L); sH.line = L; sH.side = 'home'; bets.push(sH); }
+      if (sA && sm < 0.5) { sA.market = 'Spread'; sA.pick = away + ' ' + fmtLine_(-L); sA.line = -L; sA.side = 'away'; bets.push(sA); }
     }
     var tpx = okOdds_([dk.ov, dk.un]) && isFinite(dk.ouL) ? dk : sh;
     if (okOdds_([tpx.ov, tpx.un]) && isFinite(tpx.ouL)) {
@@ -1493,8 +1496,8 @@ function projectGames_(games, R) {
       else { sO = scoreBet_(so, smo, tpx.ov, wt[2], rel, cfg); sU = scoreBet_(1 - so, isFinite(smo) ? 1 - smo : NaN, tpx.un, wt[2], rel, cfg); }
       var tBook = tpx === dk ? dk.srcT : 'Sharp';
       if (sO) sO.book = srcPick_(tBook, 0); if (sU) sU.book = srcPick_(tBook, 1);
-      if (sO) { sO.market = 'Total'; sO.pick = 'Over ' + T; sO.line = T; sO.side = 'over'; bets.push(sO); }
-      if (sU) { sU.market = 'Total'; sU.pick = 'Under ' + T; sU.line = T; sU.side = 'under'; bets.push(sU); }
+      if (sO && so >= 0.5) { sO.market = 'Total'; sO.pick = 'Over ' + T; sO.line = T; sO.side = 'over'; bets.push(sO); }
+      if (sU && so < 0.5) { sU.market = 'Total'; sU.pick = 'Under ' + T; sU.line = T; sU.side = 'under'; bets.push(sU); }
     }
     bets.forEach(function (b) { if (!b.book) b.book = book; });
     var best = bets.slice().sort(function (a, b) { return b.score - a.score || b.ev - a.ev; })[0] || null;
