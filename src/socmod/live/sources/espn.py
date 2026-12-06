@@ -29,17 +29,23 @@ def events(leagues=LEAGUES, start: dt.date | None = None, end: dt.date | None = 
     start = start or dt.date.today() - dt.timedelta(days=3)
     end = end or dt.date.today() + dt.timedelta(days=4)
     rows, probs = [], []
+    days = [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
     for lg in leagues:
-        try:
-            r = get(URL.format(lg=lg.espn), params={"dates": f"{start:%Y%m%d}-{end:%Y%m%d}", "limit": 200})
-            if r.status_code != 200:
-                probs.append(f"{lg.code}: HTTP {r.status_code}")
+        evs = []
+        for d in days:   # one call per day (ESPN rejects date ranges for soccer)
+            try:
+                r = get(URL.format(lg=lg.espn), params={"dates": f"{d:%Y%m%d}", "limit": 100})
+                if r.status_code != 200:
+                    probs.append(f"{lg.code} {d:%m/%d}: HTTP {r.status_code}")
+                    continue
+                evs += r.json().get("events", [])
+            except Exception as e:
+                probs.append(f"{lg.code} {d:%m/%d}: {e}")
+        seen = set()
+        for ev in evs:
+            if ev.get("id") in seen:
                 continue
-            js = r.json()
-        except Exception as e:
-            probs.append(f"{lg.code}: {e}")
-            continue
-        for ev in js.get("events", []):
+            seen.add(ev.get("id"))
             try:
                 comp = ev["competitions"][0]
                 cs = {c["homeAway"]: c for c in comp["competitors"]}

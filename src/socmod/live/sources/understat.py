@@ -18,6 +18,30 @@ log = logging.getLogger(__name__)
 US = CACHE / "understat"
 
 
+SLUG = {"E0": "EPL", "D1": "Bundesliga", "I1": "Serie_A", "F1": "Ligue_1", "SP1": "La_liga"}
+
+
+def _direct(slug, season):
+    """Understat's own JSON endpoint with a browser-like session (visit the league page first for cookies)."""
+    import requests
+    from .http import UA
+    s = requests.Session()
+    s.headers.update({"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"})
+    s.cookies.set("beget", "begetok", domain="understat.com")
+    page = f"https://understat.com/league/{slug}/{season}"
+    s.get(page, timeout=30)
+    r = s.get(f"https://understat.com/getLeagueData/{slug}/{season}", timeout=30,
+              headers={"X-Requested-With": "XMLHttpRequest", "Referer": page, "Accept": "application/json, text/javascript, */*; q=0.01"})
+    try:
+        js = r.json()
+    except ValueError:
+        raise RuntimeError(f"HTTP {r.status_code} {r.headers.get('content-type', '')} {r.text[:90]!r}")
+    rows = [dict(datetime=e["datetime"], team_home=e["h"]["title"], team_away=e["a"]["title"], goals_home=int(e["goals"]["h"]),
+                 goals_away=int(e["goals"]["a"]), xg_home=float(e["xG"]["h"]), xg_away=float(e["xG"]["a"]))
+            for e in js.get("dates", []) if e.get("isResult")]
+    return pd.DataFrame(rows)
+
+
 def _season_label(start: int) -> str:
     return f"{start}-{start + 1}"
 
@@ -35,13 +59,21 @@ def fetch(leagues=LEAGUES, starts=(), max_age_h=6.0) -> tuple[pd.DataFrame, list
             f = US / f"{lg.fd}_{s}.parquet"
             fresh = f.exists() and (s != cur or time.time() - f.stat().st_mtime < max_age_h * 3600)
             if not fresh:
+                d, err = None, ""
                 try:
                     d = Understat(lg.understat, _season_label(s)).get_fixtures().reset_index()
                     d = d[["datetime", "team_home", "team_away", "goals_home", "goals_away", "xg_home", "xg_away"]].copy()
+                except Exception as e:
+                    err = str(e)[:60]
+                    try:
+                        d = _direct(SLUG[lg.fd], s)
+                    except Exception as e2:
+                        err += f" | direct: {str(e2)[:140]}"
+                if d is not None and len(d):
                     d["lg"] = lg.fd
                     d.to_parquet(f)
-                except Exception as e:
-                    probs.append(f"{lg.code} {s}: {str(e)[:80]}")
+                else:
+                    probs.append(f"{lg.code} {s}: {err}")
             if f.exists():
                 parts.append(pd.read_parquet(f))
     return (pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()), probs
