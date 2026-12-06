@@ -1,0 +1,509 @@
+"""One run of the live pipeline (GitHub Actions calls this every 20 minutes).
+
+    python -m socmod.live.run            # normal run: grade, odds (if due), project, write the Sheet
+    python -m socmod.live.run --train    # retrain the ML layer first (also automatic once a week)
+    python -m socmod.live.run --dry      # no Sheet: writes the tables to data/cache/dry/*.csv
+
+Order: settings -> history (+xG) -> fixtures -> odds (only if due) -> projections -> calls/bets ->
+logs -> grading -> results tabs -> status lines on the Settings tab.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import logging
+import time
+import traceback
+
+import numpy as np
+import pandas as pd
+
+from ..core import home_ah_wl, over_wl, probs1x2, score_mat, share
+from . import model as M
+from . import picks as PK
+from . import report as R
+from .config import ARTIFACTS, BY_FD, CACHE, LEAGUES, ROOT, TZ, Settings, tab
+from .markets import summarize
+from .names import UNMATCHED, canon
+from .sources import espn, football_data as fd, injuries as INJ, understat
+from .sources.http import scrub
+from .sources.odds_api import OddsApi
+
+log = logging.getLogger("socmod.live")
+
+PROJ_HDR = ["game_id", "lg", "kickoff_et", "kickoff_iso", "home", "away", "model_lh", "model_la", "pH", "pD", "pA", "tier",
+            "winner_call", "winner_short", "win_idx", "win_p", "score", "ah_line", "ah_side", "ah_p", "ah_call", "tot_line", "tot_side",
+            "tot_p", "tot_call", "fair_ah", "fair_tot", "mk_pH", "mk_pD", "mk_pA", "mk_lh", "mk_la", "sharp", "model_src",
+            "logged_at", "status", "hg", "ag", "result", "winner_ok", "ah_result", "tot_result", "model_ll", "market_ll"]
+PICK_HDR = ["logged_at", "game_id", "lg", "kickoff_et", "kickoff_iso", "home", "away", "market", "outcome", "point", "pick", "book",
+            "am", "price", "p_model", "p_blend", "p_market", "ev", "score", "label", "status", "hg", "ag", "result", "units", "p_close", "clv"]
+VAL_HDR = ["logged_at", "key", "game_id", "lg", "kickoff_et", "kickoff_iso", "home", "away", "market", "pick", "subj", "stat", "side",
+           "line", "p", "fair", "proj", "book", "book_am", "status", "actual", "result"]
+ODDS_HDR = ["event_id", "lg", "kickoff", "home_src", "away_src", "book", "market", "outcome", "point", "price", "pulled_at", "kind"]
+
+
+def et(ts) -> str:
+    t = pd.Timestamp(ts)
+    t = t.tz_localize("UTC") if t.tzinfo is None else t
+    return t.tz_convert(TZ).strftime("%a %-m/%-d %-I:%M %p")
+
+
+def now_et():
+    return pd.Timestamp.now(tz=TZ).strftime("%Y-%m-%d %-I:%M %p ET")
+
+
+# ------------------------------------------------------------------ data
+def load_history(S: Settings, status: dict, train=False) -> pd.DataFrame:
+    n = 11 if train else max(3, S.history_seasons)
+    probs = fd.refresh(LEAGUES, n_seasons=n, seed_dir=ROOT / "data" / "raw")
+    if probs:
+        status["football-data"] = "; ".join(probs[:4])
+    m = fd.load(LEAGUES, n_seasons=n)
+    starts = sorted({fd.current_season_start() - i for i in range(n)})
+    us, uprobs = understat.fetch(LEAGUES, starts)
+    m = understat.merge(m, us)
+    share_us = float((m[m.season >= starts[-1]].xg_src == 1).mean()) if len(m) else 0
+    status["xG source"] = (f"Understat ({share_us:.0%} of this season's games)" if share_us > 0.5
+                           else f"shot-based xG (Understat: {uprobs[0] if uprobs else 'no match'})")
+    return M.prepare(m, S.rho)
+
+
+def fixtures(S: Settings, hist: pd.DataFrame, now: pd.Timestamp, status: dict):
+    ev, probs = espn.events([l for l in S.leagues], (now - pd.Timedelta(days=4)).date(), (now + pd.Timedelta(days=S.days_ahead + 1)).date())
+    if probs:
+        status["ESPN"] = "; ".join(probs[:3])
+    known = {lg: sorted(set(g.home) | set(g.away)) for lg, g in hist.groupby("lg")}
+    if len(ev):
+        ev["home"] = [canon(n, known.get(lg)) for n, lg in zip(ev.home_src, ev.lg)]
+        ev["away"] = [canon(n, known.get(lg)) for n, lg in zip(ev.away_src, ev.lg)]
+        ev["lg_code"] = ev.lg.map(lambda x: BY_FD[x].code)
+        ev["date_et"] = ev.kickoff.dt.tz_convert(TZ).dt.strftime("%Y-%m-%d")
+        ev["game_id"] = ev.lg_code + "|" + ev.date_et + "|" + ev.home + "|" + ev.away
+    return ev, known
+
+
+# ------------------------------------------------------------------ odds
+def odds_step(book, S: Settings, fx: pd.DataFrame, now: pd.Timestamp, status: dict, force=False) -> pd.DataFrame:
+    store = book.read_table(tab("_Odds")) if book else _dry_read("odds")
+    if len(store):
+        store["kickoff"] = pd.to_datetime(store.kickoff, utc=True)
+        store["pulled_at"] = pd.to_datetime(store.pulled_at, utc=True)
+        for c in ("point", "price"):
+            store[c] = pd.to_numeric(store[c], errors="coerce")
+        store = store[store.kickoff > now - pd.Timedelta(days=3)]
+    state = _state(book)
+    if not S.odds_api_key:
+        status["Odds"] = "no Odds API key (Settings: The Odds API key, or the ODDS_API_KEY secret)"
+        return store
+    api = OddsApi(S.odds_api_key, S.odds_regions)
+    books = [b.strip() for b in S.my_books.split(",") if b.strip()]
+    new = []
+    for lg in S.leagues:
+        up = fx[(fx.lg == lg.fd)] if len(fx) else fx
+        if not len(up):
+            continue
+        mins = (up.kickoff.min() - now).total_seconds() / 60
+        last = pd.Timestamp(state.get(f"pull_{lg.code}", "2000-01-01T00:00:00Z"))
+        age = (now - last).total_seconds() / 60
+        due = force or (mins <= 48 * 60 and (age >= 120 or (mins <= 180 and age >= 18)))
+        if not due:
+            continue
+        d = api.league_odds(lg.fd, lg.odds_api, books)
+        if len(d):
+            new.append(d)
+            state[f"pull_{lg.code}"] = now.isoformat()
+            # team totals: games within 30 h, every 3 h (every run in the last 2 h)
+            if S.odds_props:
+                for eid, g in d.groupby("event_id"):
+                    ko = g.kickoff.iloc[0]
+                    m2 = (ko - now).total_seconds() / 60
+                    lt = pd.Timestamp(state.get(f"tt_{eid}", "2000-01-01T00:00:00Z"))
+                    if 0 < m2 <= 30 * 60 and ((now - lt).total_seconds() / 60 >= 180 or (m2 <= 120 and (now - lt).total_seconds() / 60 >= 18)):
+                        t = api.event_team_totals(lg.fd, lg.odds_api, eid, books)
+                        if len(t):
+                            new.append(t)
+                        state[f"tt_{eid}"] = now.isoformat()
+    if new:
+        nd = pd.concat(new, ignore_index=True)
+        nd["kickoff"] = pd.to_datetime(nd.kickoff, utc=True)
+        nd["pulled_at"] = pd.to_datetime(nd.pulled_at, utc=True)
+        key = ["event_id", "book", "market", "outcome", "point"]
+        old_open = store[store.kind == "open"] if len(store) else pd.DataFrame(columns=ODDS_HDR)
+        seen = set(map(tuple, old_open[key].astype(str).values)) if len(old_open) else set()
+        opens = nd[[tuple(r) not in seen for r in nd[key].astype(str).values]].assign(kind="open")
+        # latest: replace rows of the same (event, book, market)
+        latest_old = store[store.kind == "latest"] if len(store) else pd.DataFrame(columns=ODDS_HDR)
+        repl = set(map(tuple, nd[["event_id", "book", "market"]].astype(str).values))
+        keep = latest_old[[tuple(r) not in repl for r in latest_old[["event_id", "book", "market"]].astype(str).values]] if len(latest_old) else latest_old
+        store = pd.concat([x for x in (old_open, opens, keep, nd.assign(kind="latest")) if len(x)], ignore_index=True)
+        store["kickoff"] = pd.to_datetime(store.kickoff, utc=True)
+        store["pulled_at"] = pd.to_datetime(store.pulled_at, utc=True)
+        for c in ("point", "price"):
+            store[c] = pd.to_numeric(store[c], errors="coerce")
+    status["Odds"] = (f"{len(new)} pulls this run · credits left {api.remaining}" if api.remaining is not None else
+                      f"{len(new)} pulls this run") + (f" · {api.problems[0]}" if api.problems else "")
+    state["odds_remaining"] = api.remaining if api.remaining is not None else state.get("odds_remaining", "")
+    _save_state(book, state)
+    if book:
+        book.write_table(tab("_Odds"), store[ODDS_HDR] if len(store) else pd.DataFrame(columns=ODDS_HDR))
+    else:
+        _dry_write("odds", store)
+    return store
+
+
+def match_odds(fx: pd.DataFrame, store: pd.DataFrame, known) -> dict:
+    """game index -> latest odds rows of the matching Odds API event."""
+    out = {}
+    if not len(store) or not len(fx):
+        return out
+    lat = store[store.kind == "latest"].copy()
+    lat["home"] = [canon(n, known.get(lg)) for n, lg in zip(lat.home_src, lat.lg)]
+    lat["away"] = [canon(n, known.get(lg)) for n, lg in zip(lat.away_src, lat.lg)]
+    for i, f in fx.iterrows():
+        c = lat[(lat.lg == f.lg) & (lat.home == f.home) & (lat.away == f.away) & ((lat.kickoff - f.kickoff).abs() < pd.Timedelta(hours=30))]
+        if len(c):
+            out[i] = c
+    return out
+
+
+# ------------------------------------------------------------------ state
+_STATE = None
+
+
+def _state(book):
+    global _STATE
+    if _STATE is None:
+        df = book.read_table(tab("_State")) if book else _dry_read("state")
+        _STATE = dict(zip(df.key, df.value)) if len(df) else {}
+    return _STATE
+
+
+def _save_state(book, st):
+    df = pd.DataFrame({"key": list(st.keys()), "value": [str(v) for v in st.values()]})
+    if book:
+        book.write_table(tab("_State"), df)
+    else:
+        _dry_write("state", df)
+
+
+def _dry_read(name):
+    f = CACHE / "dry" / f"{name}.csv"
+    return pd.read_csv(f, dtype=str, keep_default_na=False) if f.exists() else pd.DataFrame()
+
+
+def _dry_write(name, df):
+    (CACHE / "dry").mkdir(parents=True, exist_ok=True)
+    df.to_csv(CACHE / "dry" / f"{name}.csv", index=False)
+
+
+# ------------------------------------------------------------------ logs
+def _read_log(book, name, hdr):
+    df = book.read_table(tab(name)) if book else _dry_read(name.strip("_").replace(" ", "_"))
+    if not len(df):
+        return pd.DataFrame(columns=hdr)
+    df = df.astype(object).where(df.notna(), "")
+    for c in hdr:
+        if c not in df:
+            df[c] = ""
+    return df[hdr]
+
+
+def _write_log(book, name, df):
+    if book:
+        book.write_table(tab(name), df)
+    else:
+        _dry_write(name.strip("_").replace(" ", "_"), df)
+
+
+def upsert(log_df: pd.DataFrame, rows: list[dict], key, now: pd.Timestamp, hdr, freeze_after_kickoff=True) -> pd.DataFrame:
+    """Insert new rows; update OPEN rows until kickoff; never touch graded rows."""
+    if not rows:
+        return log_df
+    idx = {k: i for i, k in enumerate(log_df[key].astype(str))} if len(log_df) else {}
+    recs = log_df.to_dict("records")
+    for r in rows:
+        k = str(r[key])
+        if k in idx:
+            old = recs[idx[k]]
+            if old.get("status") not in ("OPEN", "", None):
+                continue
+            if freeze_after_kickoff and pd.Timestamp(old["kickoff_iso"]) <= now:
+                continue
+            r = {**old, **r, "logged_at": old.get("logged_at") or r.get("logged_at")}
+            recs[idx[k]] = r
+        else:
+            idx[k] = len(recs)
+            recs.append(r)
+    return pd.DataFrame(recs).reindex(columns=hdr).astype(object).where(lambda d: d.notna(), "")
+
+
+# ------------------------------------------------------------------ grading
+def line_result(m):
+    f = round(m * 4) / 4
+    frac = abs(f * 2 - round(f * 2)) > 0.01
+    one = lambda x: 1 if x > 0.01 else -1 if x < -0.01 else 0
+    s = one(f - 0.25) + one(f + 0.25) if frac else 2 * one(f)
+    return {2: "WIN", 1: "HALF WIN", 0: "PUSH", -1: "HALF LOSS", -2: "LOSS"}[s]
+
+
+def finals_lookup(hist: pd.DataFrame, ev: pd.DataFrame):
+    """(lg_code, home, away, date_et) -> dict(hg, ag, hc, ac, src)."""
+    F = {}
+    if len(ev):
+        for r in ev[ev.completed].itertuples():
+            F[(r.lg_code, r.home, r.away, r.date_et)] = dict(hg=r.hg, ag=r.ag, hc=r.hc, ac=r.ac, src="ESPN")
+    rec = hist[hist.date >= hist.date.max() - pd.Timedelta(days=40)]
+    fdm = {}
+    for r in rec.itertuples():
+        fdm[(BY_FD[r.lg].code, r.home, r.away)] = fdm.get((BY_FD[r.lg].code, r.home, r.away), []) + [(r.date, r)]
+
+    def get(lg, home, away, date_et):
+        d0 = pd.Timestamp(date_et)
+        for (dd, r) in fdm.get((lg, home, away), []):
+            if abs((dd - d0).days) <= 1:
+                return dict(hg=r.hg, ag=r.ag, hc=r.hc, ac=r.ac, src="football-data")
+        return F.get((lg, home, away, date_et))
+    return get
+
+
+def grade(proj: pd.DataFrame, pk: pd.DataFrame, val: pd.DataFrame, get, now: pd.Timestamp, rho):
+    n = 0
+    num = lambda x: pd.to_numeric(x, errors="coerce")
+    for df, kind in ((proj, "proj"), (pk, "pick"), (val, "val")):
+        for i, r in df.iterrows():
+            if r["status"] != "OPEN":
+                continue
+            ko = pd.Timestamp(r["kickoff_iso"])
+            if now < ko + pd.Timedelta(minutes=115):
+                continue
+            gid = r["game_id"].split("|")
+            f = get(gid[0], r["home"], r["away"], gid[1])
+            if f is None:
+                if now - ko > pd.Timedelta(days=21):
+                    df.at[i, "status"] = "VOID"
+                continue
+            hg, ag = int(f["hg"]), int(f["ag"])
+            if kind == "proj":
+                res = "H" if hg > ag else "D" if hg == ag else "A"
+                df.at[i, "hg"], df.at[i, "ag"], df.at[i, "result"] = hg, ag, res
+                wi = int(float(r["win_idx"]))
+                df.at[i, "winner_ok"] = int("HDA"[wi] == res)
+                if r["ah_side"]:
+                    mg = hg - ag + float(r["ah_line"])
+                    df.at[i, "ah_result"] = line_result(mg if r["ah_side"] == "home" else -mg)
+                if r["tot_side"]:
+                    tg = hg + ag - float(r["tot_line"])
+                    df.at[i, "tot_result"] = line_result(tg if r["tot_side"] == "over" else -tg)
+                k = "HDA".index(res)
+                pm = [num(r["pH"]), num(r["pD"]), num(r["pA"])][k]
+                pmk = [num(r["mk_pH"]), num(r["mk_pD"]), num(r["mk_pA"])][k]
+                df.at[i, "model_ll"] = round(-np.log(max(pm, 1e-6)), 4)
+                df.at[i, "market_ll"] = round(-np.log(max(pmk, 1e-6)), 4) if np.isfinite(pmk) else ""
+            elif kind == "pick":
+                mk, oc, pt, price = r["market"], r["outcome"], num(r["point"]), num(r["price"])
+                if mk == "ML":
+                    win = (oc == "home" and hg > ag) or (oc == "away" and ag > hg)
+                    res = "WIN" if win else "LOSS"
+                elif mk == "Spread":
+                    mg = hg - ag + pt
+                    res = line_result(mg if oc == "home" else -mg)
+                else:
+                    tg = hg + ag - pt
+                    res = line_result(tg if oc == "over" else -tg)
+                units = {"WIN": price - 1, "HALF WIN": (price - 1) / 2, "PUSH": 0, "HALF LOSS": -0.5, "LOSS": -1}[res]
+                df.at[i, "hg"], df.at[i, "ag"], df.at[i, "result"], df.at[i, "units"] = hg, ag, res, round(units, 3)
+            else:
+                if r["stat"] == "goals":
+                    x = hg if r["subj"] == "home" else ag if r["subj"] == "away" else hg + ag
+                else:
+                    hc, ac = num(f.get("hc")), num(f.get("ac"))
+                    if not (np.isfinite(hc) and np.isfinite(ac)):
+                        if now - ko > pd.Timedelta(days=21):
+                            df.at[i, "status"] = "VOID"
+                        continue
+                    x = hc if r["subj"] == "home" else ac if r["subj"] == "away" else hc + ac
+                line = float(r["line"])
+                df.at[i, "actual"] = int(x)
+                df.at[i, "result"] = "PUSH" if x == line else ("WIN" if (x > line) == (r["side"] == "Over") else "LOSS")
+            df.at[i, "status"] = "GRADED"
+            n += 1
+    return n
+
+
+# ------------------------------------------------------------------ main
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--train", action="store_true")
+    ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--force-odds", action="store_true")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    t0 = time.time()
+    now = pd.Timestamp.now(tz="UTC")
+    status = {}
+    book = None
+    if not a.dry:
+        from .sheets import Book
+        book = Book()
+        book.ensure_settings(R.SETTING_ROWS)
+        S = book.settings()
+    else:
+        S = Settings()
+    # ---- model (weekly retrain)
+    booster, meta = M.load_ml()
+    age_days = (now - pd.Timestamp(meta["trained"])).days if meta else 999
+    need_train = a.train or meta is None or age_days >= 7
+    hist = load_history(S, status, train=need_train)
+    if need_train:
+        try:
+            meta = M.train(hist)
+            booster, meta = M.load_ml()
+            status["ML retrained"] = now_et()
+        except Exception as e:
+            status["ML retrain failed"] = str(e)[:120]
+            log.error(scrub(traceback.format_exc()))
+    if meta:
+        rp = meta["report"]
+        status["ML model"] = (f"trained {meta['trained'][:10]} · holdout deviance ML {rp['dev_ml']:.4f} vs market ratings "
+                              f"{rp['dev_mr']:.4f} vs Pinnacle open {rp.get('dev_market_open', float('nan')):.4f} / close {rp['dev_market_close']:.4f} (lower = better)")
+    # ---- fixtures
+    ev, known = fixtures(S, hist, now, status)
+    up = ev[(ev.state == "pre") & (ev.kickoff > now) & (ev.kickoff <= now + pd.Timedelta(days=S.days_ahead))].copy() if len(ev) else pd.DataFrame()
+    up = up.sort_values("kickoff").reset_index(drop=True) if len(up) else up
+    # ---- odds
+    store = odds_step(book, S, up, now, status, force=a.force_odds)
+    om = match_odds(up, store, known) if len(up) else {}
+    # ---- projections
+    rows_out = []
+    if len(up):
+        fxp = M.project(hist, up[["lg", "home", "away", "kickoff"]], now, booster, meta)
+        # injuries
+        inj = pd.DataFrame()
+        if S.injury_on:
+            try:
+                fpl_df, note = INJ.fpl(known.get("E0", []))
+                inj = fpl_df; status["Injuries"] = note
+            except Exception as e:
+                status["Injuries"] = f"FPL feed failed: {str(e)[:80]}"
+            if S.api_football_key:
+                af, pr = INJ.api_football(S.api_football_key, [l.fd for l in S.leagues if l.fd != "E0"], fd.current_season_start(), known)
+                if len(af):
+                    inj = pd.concat([inj, af], ignore_index=True)
+                if pr:
+                    status["Injuries"] = status.get("Injuries", "") + f" · API-Football: {pr[0]}"
+        adj = INJ.team_adjustments(inj, S.injury_scale)
+        day = (now.tz_convert(None).normalize() - M.EPOCH).days
+        corners = PK.corner_model(hist, up, day)
+        for i, f in up.iterrows():
+            p = fxp.loc[i]
+            ah_, dh_ = adj.get((f.lg, f.home), (0, 0)); aa_, da_ = adj.get((f.lg, f.away), (0, 0))
+            lh = max(0.15, p.lh + ah_ + da_); la = max(0.15, p.la + aa_ + dh_)
+            mk = summarize(om[i], S.rho, [b.strip() for b in S.my_books.split(",")]) if i in om else {}
+            row = pd.Series(dict(home=f.home, away=f.away, lh=lh, la=la))
+            calls = PK.game_calls(row, mk, S)
+            vb = PK.value_bets(row, mk, corners.get(i), S)
+            rows_out.append(dict(i=i, f=f, p=p, lh=lh, la=la, inj=(ah_ + da_, aa_ + dh_), mk=mk, calls=calls, value=vb))
+    # ---- logs
+    proj_log = _read_log(book, "_Projections Log", PROJ_HDR)
+    pick_log = _read_log(book, "_Picks Log", PICK_HDR)
+    val_log = _read_log(book, "_Value Log", VAL_HDR)
+    stamp = now.tz_convert(TZ).strftime("%Y-%m-%d %H:%M")
+    pr, pkr, vr = [], [], []
+    for g in rows_out:
+        f, c, mk = g["f"], g["calls"], g["mk"]
+        base = dict(game_id=f.game_id, lg=BY_FD[f.lg].code, kickoff_et=et(f.kickoff), kickoff_iso=f.kickoff.isoformat(), home=f.home, away=f.away)
+        pr.append({**base, "model_lh": round(g["lh"], 3), "model_la": round(g["la"], 3), **{k: (round(c[k], 4) if isinstance(c.get(k), float) else c.get(k, ""))
+                   for k in ("pH", "pD", "pA", "tier", "winner_call", "winner_short", "win_idx", "win_p", "score", "ah_line", "ah_side", "ah_p", "ah_call",
+                             "tot_line", "tot_side", "tot_p", "tot_call", "fair_ah", "fair_tot")},
+                   "mk_pH": mk.get("pH", ""), "mk_pD": mk.get("pD", ""), "mk_pA": mk.get("pA", ""), "mk_lh": mk.get("mk_lh", ""), "mk_la": mk.get("mk_la", ""),
+                   "sharp": mk.get("sharp", ""), "model_src": g["p"].model_src, "logged_at": stamp, "status": "OPEN"})
+        for b in (c.get("side_bet"), c.get("total_bet")):
+            if b and b["label"] in ("BET", "LEAN"):
+                pkr.append({**base, "logged_at": stamp, "market": b["market"], "outcome": b["outcome"], "point": b["point"], "pick": b["pick"],
+                            "book": b["book"], "am": b["am"], "price": round(b["price"], 3), "p_model": round(b["p_model"], 4), "p_blend": round(b["p_blend"], 4),
+                            "p_market": round(b["p_market"], 4), "ev": round(b["ev"], 4), "score": b["score"], "label": b["label"], "status": "OPEN",
+                            "_key": f"{f.game_id}|{'side' if b['market'] in ('ML', 'Spread') else 'total'}"})
+        for v in g["value"]:
+            vr.append({**base, "logged_at": stamp, "key": f"{f.game_id}|{v['market']}|{v['subj']}", "market": v["market"], "pick": v["pick"],
+                       "subj": v["subj"], "stat": v["stat"], "side": v["side"], "line": v["line"], "p": round(v["p"], 4), "fair": v["fair"],
+                       "proj": v["proj"], "book": v["book"], "book_am": v["book_am"], "status": "OPEN"})
+    proj_log = upsert(proj_log, pr, "game_id", now, PROJ_HDR)
+    # picks: log once per game and bet slot (side / total); later runs update the price until kickoff
+    if len(pick_log):
+        pick_log["_key"] = pick_log.game_id + "|" + np.where(pick_log.market.isin(["ML", "Spread"]), "side", "total")
+    else:
+        pick_log["_key"] = []
+    pick_log = upsert(pick_log, pkr, "_key", now, PICK_HDR + ["_key"])
+    val_log = upsert(val_log, vr, "key", now, VAL_HDR)
+    # ---- grading + closing-line value
+    get = finals_lookup(hist, ev if len(ev) else pd.DataFrame(columns=["completed"]))
+    n_graded = grade(proj_log, pick_log, val_log, get, now, S.rho)
+    _clv(pick_log, store, known, S.rho, now)
+    status["Graded this run"] = n_graded
+    pick_log = pick_log.drop(columns=["_key"])
+    _write_log(book, "_Projections Log", proj_log)
+    _write_log(book, "_Picks Log", pick_log)
+    _write_log(book, "_Value Log", val_log)
+    # ---- tabs
+    tabs = R.build_tabs(rows_out, proj_log, pick_log, val_log, S, now_et(), meta, status, inj if len(up) and S.injury_on else pd.DataFrame())
+    if book:
+        for name, (painter, freeze, color) in tabs.items():
+            book.paint(tab(name), painter, freeze, color)
+        status["Unmatched team names"] = ", ".join(sorted(UNMATCHED)[:8]) or "none"
+        status["Last run"] = f"{now_et()} · {len(up)} games · {time.time() - t0:.0f}s"
+        book.set_outputs({k: scrub(v) for k, v in status.items()})
+    else:
+        for name, (painter, freeze, color) in tabs.items():
+            _dry_write("tab_" + name.replace(" ", "_"), _grid(painter))
+        _dry_write("status", pd.DataFrame(list(status.items()), columns=["key", "value"]))
+    log.info("done in %.0fs: %s", time.time() - t0, scrub(json.dumps(status, default=str))[:600])
+
+
+def _grid(p):
+    if not p.cells:
+        return pd.DataFrame()
+    nr = max(r for r, _ in p.cells) + 1; nc = max(c for _, c in p.cells) + 1
+    g = [[""] * nc for _ in range(nr)]
+    for (r, c), v in p.cells.items():
+        g[r][c] = v
+    return pd.DataFrame(g)
+
+
+def _clv(pick_log, store, known, rho, now):
+    """EV of the price taken, judged by the last sharp market before kickoff (set once the game starts)."""
+    if not len(pick_log) or not len(store):
+        return
+    for i, r in pick_log.iterrows():
+        if r.get("clv") not in ("", None) or pd.isna(r.get("kickoff_iso")):
+            continue
+        ko = pd.Timestamp(r["kickoff_iso"])
+        if now < ko:
+            continue
+        lg = [l for l in LEAGUES if l.code == r["lg"]][0].fd
+        lat = store[(store.kind == "latest") & (store.lg == lg)]
+        if not len(lat):
+            continue
+        h = [canon(n, known.get(lg)) for n in lat.home_src]; a = [canon(n, known.get(lg)) for n in lat.away_src]
+        sel = lat[(np.array(h) == r["home"]) & (np.array(a) == r["away"])]
+        sel = sel[sel.pulled_at <= ko]
+        if not len(sel):
+            continue
+        mk = summarize(sel, rho, [])
+        if not np.isfinite(mk.get("mk_lh", np.nan)):
+            continue
+        Mk = score_mat([mk["mk_lh"]], [mk["mk_la"]], rho)
+        price, pt, oc = float(r["price"]), float(r["point"] or 0), r["outcome"]
+        wl = PK._wl_side(Mk, {"ML": "h2h", "Spread": "spreads", "Total": "totals"}[r["market"]], oc, pt)
+        w, l = (float(np.ravel(x)[0]) for x in wl)
+        pick_log.at[i, "p_close"] = round(float(share(np.array([w]), np.array([l]))[0]), 4)
+        pick_log.at[i, "clv"] = round(w * (price - 1) - l, 4)
+
+
+if __name__ == "__main__":
+    import sys
+    try:
+        main()
+    except Exception:
+        print(scrub(traceback.format_exc()), file=sys.stderr)
+        sys.exit(1)

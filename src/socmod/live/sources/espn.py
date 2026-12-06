@@ -1,0 +1,58 @@
+"""ESPN scoreboard: upcoming fixtures (kickoff times), live / final scores and corner counts.
+Free, no key. Used for the slate and for grading right after full time (football-data posts the
+detailed file a day or two later)."""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+
+import pandas as pd
+
+from ..config import LEAGUES
+from .http import get
+
+log = logging.getLogger(__name__)
+URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{lg}/scoreboard"
+
+
+def _stat(c, names):
+    for s in c.get("statistics", []) or []:
+        if s.get("name") in names:
+            try:
+                return float(s.get("displayValue"))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def events(leagues=LEAGUES, start: dt.date | None = None, end: dt.date | None = None) -> tuple[pd.DataFrame, list[str]]:
+    start = start or dt.date.today() - dt.timedelta(days=3)
+    end = end or dt.date.today() + dt.timedelta(days=4)
+    rows, probs = [], []
+    for lg in leagues:
+        try:
+            r = get(URL.format(lg=lg.espn), params={"dates": f"{start:%Y%m%d}-{end:%Y%m%d}", "limit": 200})
+            if r.status_code != 200:
+                probs.append(f"{lg.code}: HTTP {r.status_code}")
+                continue
+            js = r.json()
+        except Exception as e:
+            probs.append(f"{lg.code}: {e}")
+            continue
+        for ev in js.get("events", []):
+            try:
+                comp = ev["competitions"][0]
+                cs = {c["homeAway"]: c for c in comp["competitors"]}
+                h, a = cs["home"], cs["away"]
+                st = ev.get("status", {}).get("type", {})
+                rows.append(dict(
+                    espn_id=str(ev["id"]), lg=lg.fd, kickoff=pd.Timestamp(ev["date"]).tz_convert("UTC"),
+                    home_src=h["team"].get("displayName") or h["team"].get("name"),
+                    away_src=a["team"].get("displayName") or a["team"].get("name"),
+                    state=st.get("state"), completed=bool(st.get("completed")), detail=st.get("shortDetail") or st.get("detail"),
+                    hg=pd.to_numeric(h.get("score"), errors="coerce"), ag=pd.to_numeric(a.get("score"), errors="coerce"),
+                    hc=_stat(h, ("wonCorners", "cornerKicks")), ac=_stat(a, ("wonCorners", "cornerKicks")),
+                ))
+            except Exception as e:  # skip malformed event
+                log.debug("espn parse %s", e)
+    return pd.DataFrame(rows), probs

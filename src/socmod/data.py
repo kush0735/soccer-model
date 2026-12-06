@@ -45,8 +45,8 @@ def _season_int(code: str) -> int:
     return 2000 + int(code[:2])
 
 
-def load_season(lg: str, season: str) -> pd.DataFrame:
-    f = RAW / f"{lg}_{season}.csv"
+def load_season(lg: str, season: str, folder: Path | None = None) -> pd.DataFrame:
+    f = (folder or RAW) / f"{lg}_{season}.csv"
     try:
         d = pd.read_csv(f, encoding="utf-8-sig", low_memory=False)
     except UnicodeDecodeError:

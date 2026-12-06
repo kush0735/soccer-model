@@ -1,0 +1,387 @@
+"""The projection model.
+
+Four independent views of each team, then a machine-learning layer that learns how to combine them
+(plus form, rest and ratings) into expected goals for the home and the away team:
+
+1. Market ratings (MR)   - team strength as the sharp market has priced it in past games (implied goals
+                           from Pinnacle's closing 1X2 + total + Asian handicap), ridge-fitted with time decay.
+2. Dixon-Coles (DC)      - the classic goals model (penaltyblog), time-weighted, with the low-score correction.
+3. xG ratings (XG)       - Poisson ratings fitted on expected goals (Understat; shot-based fallback).
+4. Elo + pi-ratings      - sequential rating systems (goal-difference Elo; penaltyblog pi-ratings).
+5. ML (LightGBM)         - Poisson gradient boosting on the components + rolling form (goals, xG, shots on
+                           target, corners, points), rest days and league. Trained on every top-5 game since
+                           2017 with walk-forward features (each game only sees data from before it).
+
+Output per game: model expected goals (lam_h, lam_a) and every component, so the Projections tab can show
+where a number comes from. The sharp market is NOT an input to the ML layer's current-game features (only
+past games' prices, through the market ratings), so the projection is an independent opinion; the market
+blend for betting happens later in picks.py.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ..core import fit_mr, fit_pr
+from ..sheets_model import add_implied
+from .config import ARTIFACTS, CACHE
+
+log = logging.getLogger(__name__)
+EPOCH = pd.Timestamp("2000-01-01")
+
+P = dict(hl_mr=90, hl_fast=20, mix=4, k_mr=0.1, hl_xg=60, k_xg=2.0, summer=120, window=400,
+         prom_att=-0.2, prom_def=-0.2, dc_xi=0.0018, dc_window=730, lag=1)
+
+
+# ------------------------------------------------------------------ history
+def prepare(m: pd.DataFrame, rho=-0.08) -> pd.DataFrame:
+    """Adds market-implied goals (open/close) to the match table (needs xgh/xga already merged)."""
+    m = add_implied(m, rho)
+    m["day"] = (m.date - EPOCH).dt.days
+    return m
+
+
+# ------------------------------------------------------------------ component ratings
+def _fit_components(g: pd.DataFrame, today: int, cur_season: int, teams: pd.Index):
+    """Fit MR, XG and DC on league history `g` (games up to `today`)."""
+    nT = len(teams)
+    hm = (g.day.values <= today - P["lag"] + 1) & (g.day.values >= today - P["window"])
+    h = g[hm]
+    if len(h) < 30:
+        return None
+    H, A = teams.get_indexer(h.home), teams.get_indexer(h.away)
+    prev = h.season.values != cur_season
+    seen = np.zeros(nT, bool)
+    seen[H[prev]] = True; seen[A[prev]] = True
+    if not prev.any():
+        seen[:] = True
+    pa = np.where(seen, 0.0, P["prom_att"]); pdf = np.where(seen, 0.0, P["prom_def"])
+    age = today - h.day.values + np.where(prev, P["summer"], 0)
+    # 1. market ratings on closing implied goals
+    ok = np.isfinite(h.close_lh.values) & np.isfinite(h.close_la.values)
+    w = 0.5 ** (age / P["hl_mr"]) + P["mix"] * 0.5 ** (age / P["hl_fast"])
+    mr = fit_mr(H[ok], A[ok], np.log(h.close_lh.values[ok]), np.log(h.close_la.values[ok]), w[ok], nT, P["k_mr"], pa, pdf, 25)
+    # 2. xG ratings
+    wx = 0.5 ** (age / P["hl_xg"])
+    xh = np.where(np.isfinite(h.xgh.values), h.xgh.values, h.hg.values)
+    xa = np.where(np.isfinite(h.xga.values), h.xga.values, h.ag.values)
+    xg = fit_pr(H, A, xh, xa, wx, nT, P["k_xg"], pa, pdf, 25)
+    # 3. Dixon-Coles (penaltyblog), last dc_window days
+    dc = None
+    try:
+        import penaltyblog as pb
+        dm = h.day.values >= today - P["dc_window"]
+        d = h[dm]
+        if len(d) >= 60:
+            wd = np.exp(-P["dc_xi"] * (today - d.day.values))
+            mod = pb.models.DixonColesGoalModel(d.hg.values, d.ag.values, d.home.values, d.away.values, wd)
+            mod.fit()
+            prm = mod.get_params()
+            dc = dict(att={t: prm.get(f"attack_{t}") for t in teams}, de={t: prm.get(f"defence_{t}") for t in teams},
+                      hfa=prm.get("home_advantage", 0.25), rho=prm.get("rho", -0.08))
+    except Exception as e:  # keep going without DC
+        log.debug("DC fit failed: %s", e)
+    # games in the last 365 days (reliability)
+    l365 = h.day.values >= today - 365
+    ng = np.bincount(H[l365], minlength=nT) + np.bincount(A[l365], minlength=nT)
+    return mr, xg, dc, ng
+
+
+def _predict_components(fit, teams: pd.Index, home, away) -> pd.DataFrame:
+    mr, xg, dc, ng = fit
+    hi, ai = teams.get_indexer(home), teams.get_indexer(away)
+    out = {}
+    mu, hfa, att, de = mr[:4]
+    for nm, (m_, f_, a_, d_) in (("mr", (mu, hfa, att, de)), ("xg", xg)):
+        aa = np.where(hi >= 0, a_[np.maximum(hi, 0)], 0.0); dd = np.where(ai >= 0, d_[np.maximum(ai, 0)], 0.0)
+        ab = np.where(ai >= 0, a_[np.maximum(ai, 0)], 0.0); db = np.where(hi >= 0, d_[np.maximum(hi, 0)], 0.0)
+        out[f"{nm}_lh"] = np.exp(m_ + f_ + aa - dd)
+        out[f"{nm}_la"] = np.exp(m_ + ab - db)
+    if dc is not None:
+        def g(dct, t):
+            v = dct.get(t)
+            return np.nan if v is None else v
+        ah = np.array([g(dc["att"], t) for t in home]); aw = np.array([g(dc["att"], t) for t in away])
+        dh = np.array([g(dc["de"], t) for t in home]); dw = np.array([g(dc["de"], t) for t in away])
+        out["dc_lh"] = np.exp(ah + dw + dc["hfa"])
+        out["dc_la"] = np.exp(aw + dh)
+    else:
+        out["dc_lh"] = np.full(len(home), np.nan); out["dc_la"] = np.full(len(home), np.nan)
+    out["gamesH"] = np.where(hi >= 0, ng[np.maximum(hi, 0)], 0)
+    out["gamesA"] = np.where(ai >= 0, ng[np.maximum(ai, 0)], 0)
+    return pd.DataFrame(out)
+
+
+def components_now(hist: pd.DataFrame, fixtures: pd.DataFrame, today: pd.Timestamp) -> pd.DataFrame:
+    """Component expected goals for upcoming fixtures (columns lg, home, away)."""
+    day = (today.normalize().tz_localize(None) - EPOCH).days if today.tzinfo else (today.normalize() - EPOCH).days
+    out = []
+    for lg, fx in fixtures.groupby("lg"):
+        g = hist[hist.lg == lg]
+        if g.empty:
+            continue
+        teams = pd.Index(sorted(set(g.home) | set(g.away) | set(fx.home) | set(fx.away)))
+        fit = _fit_components(g, day, int(g.season.max()), teams)
+        if fit is None:
+            continue
+        c = _predict_components(fit, teams, fx.home.values, fx.away.values)
+        c.index = fx.index
+        out.append(c)
+    return pd.concat(out) if out else pd.DataFrame()
+
+
+# ------------------------------------------------------------------ walk-forward component table (training)
+def walk_components(hist: pd.DataFrame, start="2017-07-01") -> pd.DataFrame:
+    """Weekly refits per league; each game gets components fitted on games before it. Cached by week."""
+    CACHE.mkdir(parents=True, exist_ok=True)
+    cf = CACHE / "walk_components.parquet"
+    done = pd.read_parquet(cf) if cf.exists() else pd.DataFrame(columns=["mid"])
+    have = set(done.mid)
+    todo = hist[(hist.date >= start) & ~hist.mid.isin(have)]
+    if todo.empty:
+        return done
+    rows, t0 = [], time.time()
+    for lg, gl in todo.groupby("lg"):
+        g = hist[hist.lg == lg].sort_values("date")
+        teams = pd.Index(sorted(set(g.home) | set(g.away)))
+        wk = ((gl.day - 2) // 7).values   # weeks starting Tuesday
+        for w in np.unique(wk):
+            tg = gl[wk == w]
+            today = int(w * 7 + 2) - 1     # fit on the day before the week starts
+            seasons = tg.season.values
+            fit = _fit_components(g, today, int(seasons.max()), teams)
+            if fit is None:
+                continue
+            c = _predict_components(fit, teams, tg.home.values, tg.away.values)
+            c["mid"] = tg.mid.values
+            rows.append(c)
+        log.info("walk %s done (%.0fs)", lg, time.time() - t0)
+    new = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+    allc = pd.concat([done, new], ignore_index=True).drop_duplicates("mid", keep="last")
+    allc.to_parquet(cf)
+    return allc
+
+
+# ------------------------------------------------------------------ sequential ratings + form
+def elo_pi(hist: pd.DataFrame, fixtures: pd.DataFrame | None = None):
+    """Pre-match goal-difference Elo and pi-rating expected goal difference for every past game, and the
+    same for upcoming fixtures (ratings as of now)."""
+    try:
+        import penaltyblog as pb
+        PI = pb.ratings.PiRatingSystem
+    except Exception:
+        PI = None
+    pre = {}
+    out_fx = {}
+    for lg, g in hist.sort_values(["date"]).groupby("lg"):
+        elo = {}
+        pi = PI() if PI else None
+        for mid, h, a, hg, ag in zip(g.mid, g.home, g.away, g.hg, g.ag):
+            eh, ea = elo.get(h, 1500.0), elo.get(a, 1500.0)
+            pre_pi = pi.expected_goal_difference(h, a) if pi else np.nan
+            pre[mid] = (eh - ea, pre_pi)
+            dr = eh + 60 - ea
+            exp_h = 1 / (1 + 10 ** (-dr / 400))
+            res = 1.0 if hg > ag else 0.5 if hg == ag else 0.0
+            gd = abs(hg - ag)
+            k = 20 * (1 if gd <= 1 else 1.5 if gd == 2 else (11 + gd) / 8)
+            elo[h] = eh + k * (res - exp_h); elo[a] = ea - k * (res - exp_h)
+            if pi:
+                pi.update_ratings(h, a, int(hg - ag))
+        if fixtures is not None:
+            for i, r in fixtures[fixtures.lg == lg].iterrows():
+                out_fx[i] = (elo.get(r.home, 1450.0) - elo.get(r.away, 1450.0),
+                             pi.expected_goal_difference(r.home, r.away) if pi else np.nan)
+    past = pd.DataFrame.from_dict(pre, orient="index", columns=["elo_diff", "pi_gd"])
+    past.index.name = "mid"
+    fx = pd.DataFrame.from_dict(out_fx, orient="index", columns=["elo_diff", "pi_gd"]) if fixtures is not None else None
+    return past.reset_index(), fx
+
+
+FORM_COLS = ["gf", "ga", "xgf", "xga", "sotf", "sota", "cf", "ca", "pts"]
+
+
+def _team_rows(hist: pd.DataFrame) -> pd.DataFrame:
+    H = pd.DataFrame({"mid": hist.mid, "lg": hist.lg, "date": hist.date, "team": hist.home, "venue": 1,
+                      "gf": hist.hg, "ga": hist.ag, "xgf": hist.xgh, "xga": hist.xga, "sotf": hist.hst, "sota": hist.ast,
+                      "cf": hist.hc, "ca": hist.ac, "pts": np.select([hist.hg > hist.ag, hist.hg == hist.ag], [3, 1], 0)})
+    A = pd.DataFrame({"mid": hist.mid, "lg": hist.lg, "date": hist.date, "team": hist.away, "venue": 0,
+                      "gf": hist.ag, "ga": hist.hg, "xgf": hist.xga, "xga": hist.xgh, "sotf": hist.ast, "sota": hist.hst,
+                      "cf": hist.ac, "ca": hist.hc, "pts": np.select([hist.ag > hist.hg, hist.hg == hist.ag], [3, 1], 0)})
+    return pd.concat([H, A]).sort_values(["lg", "team", "date"]).reset_index(drop=True)
+
+
+def form(hist: pd.DataFrame, fixtures: pd.DataFrame | None = None):
+    """Rolling means over the last 6 and 12 games (before the game) and rest days."""
+    t = _team_rows(hist)
+    g = t.groupby(["lg", "team"], sort=False)
+    out = t[["mid", "venue"]].copy()
+    for c in FORM_COLS:
+        sh = g[c].shift(1)
+        grp = sh.groupby([t.lg, t.team])
+        for n in (6, 12):
+            out[f"{c}_r{n}"] = grp.transform(lambda s: s.rolling(n, min_periods=2).mean()).values
+    out["rest"] = (t.date - g.date.shift(1)).dt.days.clip(upper=21).values
+    past = out
+    fx = None
+    if fixtures is not None and len(fixtures):
+        last = {}
+        for (lg, team), s in t.groupby(["lg", "team"], sort=False):
+            r = {}
+            for c in FORM_COLS:
+                for n in (6, 12):
+                    v = s[c].tail(n)
+                    r[f"{c}_r{n}"] = v.mean() if v.notna().sum() >= 2 else np.nan
+            r["last_date"] = s.date.max()
+            last[(lg, team)] = r
+        recs = []
+        for i, f in fixtures.iterrows():
+            rec = {"idx": i}
+            for side, team in (("h", f.home), ("a", f.away)):
+                r = last.get((f.lg, team), {})
+                for k, v in r.items():
+                    if k != "last_date":
+                        rec[f"{side}_{k}"] = v
+                ko = pd.Timestamp(f.kickoff).tz_convert(None) if pd.Timestamp(f.kickoff).tzinfo else pd.Timestamp(f.kickoff)
+                rec[f"{side}_rest"] = min(21, (ko.normalize() - r["last_date"]).days) if "last_date" in r else np.nan
+            recs.append(rec)
+        fx = pd.DataFrame(recs).set_index("idx")
+    return past, fx
+
+
+# ------------------------------------------------------------------ ML layer
+LG_CODE = {"E0": 0, "D1": 1, "I1": 2, "F1": 3, "SP1": 4}
+COMP = ["mr", "xg", "dc"]
+
+
+def _team_view(df: pd.DataFrame) -> pd.DataFrame:
+    """Two rows per game: the team attacking (home row, away row). Needs h_/a_ prefixed form,
+    components *_lh / *_la, elo_diff, pi_gd, gamesH/A, lg."""
+    rows = []
+    for side, opp, sgn in (("h", "a", 1), ("a", "h", -1)):
+        r = pd.DataFrame(index=df.index)
+        r["is_home"] = 1 if side == "h" else 0
+        for c in COMP:
+            r[f"{c}_own"] = df[f"{c}_l{side}"]; r[f"{c}_opp"] = df[f"{c}_l{opp}"]
+            r[f"{c}_tot"] = df[f"{c}_lh"] + df[f"{c}_la"]
+        r["elo"] = sgn * df["elo_diff"]; r["pi"] = sgn * df["pi_gd"]
+        r["games_own"] = df["gamesH" if side == "h" else "gamesA"]; r["games_opp"] = df["gamesA" if side == "h" else "gamesH"]
+        for c in FORM_COLS:
+            for n in (6, 12):
+                r[f"own_{c}{n}"] = df.get(f"{side}_{c}_r{n}"); r[f"opp_{c}{n}"] = df.get(f"{opp}_{c}_r{n}")
+        r["rest_own"] = df.get(f"{side}_rest"); r["rest_opp"] = df.get(f"{opp}_rest")
+        r["lg"] = df["lg"].map(LG_CODE).astype(float)
+        r["month"] = pd.to_datetime(df["date"]).dt.month.astype(float) if "date" in df else np.nan
+        r["side"] = side
+        rows.append(r)
+    return pd.concat(rows)
+
+
+def training_table(hist: pd.DataFrame) -> pd.DataFrame:
+    comp = walk_components(hist)
+    ep, _ = elo_pi(hist)
+    fm, _ = form(hist)
+    fh = fm[fm.venue == 1].drop(columns="venue").set_index("mid").add_prefix("h_")
+    fa = fm[fm.venue == 0].drop(columns="venue").set_index("mid").add_prefix("a_")
+    d = hist.merge(comp, on="mid").merge(ep, on="mid").set_index("mid").join(fh).join(fa).reset_index()
+    return d
+
+
+FEATS = None
+
+
+def _feature_cols(tv: pd.DataFrame):
+    return [c for c in tv.columns if c not in ("side", "y")]
+
+
+def train(hist: pd.DataFrame, out_dir: Path = ARTIFACTS) -> dict:
+    import lightgbm as lgb
+    d = training_table(hist).sort_values("date").reset_index(drop=True)
+    tv = _team_view(d)
+    tv["y"] = np.r_[d.hg.values, d.ag.values].astype(float)
+    tv["date"] = np.r_[d.date.values, d.date.values]
+    tv = tv.dropna(subset=["mr_own"]).sort_values("date")
+    feats = [c for c in tv.columns if c not in ("side", "y", "date")]
+    cut = tv.date.quantile(0.88)
+    tr, va = tv[tv.date < cut], tv[tv.date >= cut]
+    # boosting starts from the market-ratings projection (init_score) and learns corrections from the
+    # other views and form; this beat a from-scratch model and a linear stack on the holdout
+    params = dict(objective="poisson", learning_rate=0.01, num_leaves=7, min_data_in_leaf=600, feature_fraction=0.7,
+                  bagging_fraction=0.8, bagging_freq=1, lambda_l2=20.0, verbose=-1, seed=7)
+    base = lambda z: np.log(z.mr_own.values)
+    b = lgb.train(params, lgb.Dataset(tr[feats], tr.y, init_score=base(tr)), 4000,
+                  valid_sets=[lgb.Dataset(va[feats], va.y, init_score=base(va))],
+                  callbacks=[lgb.early_stopping(150, verbose=False)])
+    best = b.best_iteration or 300
+    # holdout report: Poisson deviance of each view on goals
+    def dev(y, mu):
+        mu = np.clip(mu, 1e-6, None)
+        return float(2 * np.mean(np.where(y > 0, y * np.log(np.where(y > 0, y, 1) / mu), 0) - (y - mu)))
+    rep = {"rows_train": int(len(tr)), "rows_valid": int(len(va)), "best_iter": int(best),
+           "valid_from": str(pd.Timestamp(cut).date()),
+           "dev_ml": dev(va.y.values, np.exp(b.predict(va[feats], num_iteration=best, raw_score=True) + base(va)))}
+    for c in COMP:
+        m = va[f"{c}_own"].notna()
+        rep[f"dev_{c}"] = dev(va.y.values[m], va[f"{c}_own"].values[m])
+    # market (closing implied goals) as the yardstick
+    vd = d[d.date >= cut]
+    mk = np.r_[vd.close_lh.values, vd.close_la.values]; yy = np.r_[vd.hg.values, vd.ag.values].astype(float)
+    ok = np.isfinite(mk)
+    rep["dev_market_close"] = dev(yy[ok], mk[ok])
+    mo = np.r_[vd.open_lh.values, vd.open_la.values]; ok2 = np.isfinite(mo)
+    rep["dev_market_open"] = dev(yy[ok2], mo[ok2])
+    # final model on everything
+    full = lgb.train(params, lgb.Dataset(tv[feats], tv.y, init_score=base(tv)), int(best * 1.1))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    full.save_model(str(out_dir / "goals_lgb.txt"))
+    imp = dict(zip(feats, full.feature_importance("gain").round(1).tolist()))
+    meta = {"trained": pd.Timestamp.utcnow().isoformat(), "features": feats, "report": rep,
+            "importance": dict(sorted(imp.items(), key=lambda kv: -kv[1])[:25])}
+    (out_dir / "goals_lgb.json").write_text(json.dumps(meta, indent=1))
+    return meta
+
+
+def load_ml(out_dir: Path = ARTIFACTS):
+    try:
+        import lightgbm as lgb
+        meta = json.loads((out_dir / "goals_lgb.json").read_text())
+        return lgb.Booster(model_file=str(out_dir / "goals_lgb.txt")), meta
+    except Exception:
+        return None, None
+
+
+def project(hist: pd.DataFrame, fixtures: pd.DataFrame, now: pd.Timestamp, booster=None, meta=None) -> pd.DataFrame:
+    """Expected goals for upcoming fixtures. fixtures: lg, home, away, kickoff (index kept)."""
+    fx = fixtures.copy()
+    comp = components_now(hist, fx, now)
+    fx = fx.join(comp)
+    _, ep = elo_pi(hist, fx)
+    fx = fx.join(ep)
+    _, fm = form(hist, fx)
+    fx = fx.join(fm)
+    fx["date"] = pd.to_datetime(fx.kickoff).dt.tz_convert(None)
+    for c in COMP:
+        for s in ("lh", "la"):
+            if f"{c}_{s}" not in fx:
+                fx[f"{c}_{s}"] = np.nan
+    # fallback blend of the components (log-average of what exists)
+    logs_h = np.log(fx[[f"{c}_lh" for c in COMP]].astype(float))
+    logs_a = np.log(fx[[f"{c}_la" for c in COMP]].astype(float))
+    fx["blend_lh"] = np.exp(logs_h.mean(1)); fx["blend_la"] = np.exp(logs_a.mean(1))
+    fx["ml_lh"] = np.nan; fx["ml_la"] = np.nan
+    if booster is not None and meta is not None:
+        tv = _team_view(fx)
+        X = tv.reindex(columns=meta["features"]).astype(float)
+        pred = np.exp(booster.predict(X, raw_score=True) + np.log(X["mr_own"].values))
+        n = len(fx)
+        fx["ml_lh"] = pred[:n]; fx["ml_la"] = pred[n:]
+    use_ml = fx.ml_lh.notna() & fx.mr_lh.notna()
+    fx["lh"] = np.where(use_ml, fx.ml_lh, fx.blend_lh)
+    fx["la"] = np.where(use_ml, fx.ml_la, fx.blend_la)
+    fx["model_src"] = np.where(use_ml, "ML", "components")
+    return fx
