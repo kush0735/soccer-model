@@ -6,6 +6,8 @@ import re
 import unicodedata
 
 ALIASES = {
+ "real racing club de santander": "Santander",
+ "racing santander": "Santander",
  "afc bournemouth": "Bournemouth",
  "bournemouth": "Bournemouth",
  "brighton and hove albion": "Brighton",
