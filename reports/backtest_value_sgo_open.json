@@ -1,0 +1,218 @@
+{
+ "games": 830,
+ "rows": 8280,
+ "live rule: model >= 58% (any line on offer)": {
+  "Corners": {
+   "bets": 290,
+   "hit": 0.5483,
+   "model_p": 0.6185,
+   "market_p": 0.5208,
+   "roi": -0.0352,
+   "units": -10.2
+  },
+  "Team corners": {
+   "bets": 676,
+   "hit": 0.5636,
+   "model_p": 0.6284,
+   "market_p": 0.528,
+   "roi": -0.011,
+   "units": -7.4
+  },
+  "Team total": {
+   "bets": 992,
+   "hit": 0.6452,
+   "model_p": 0.6373,
+   "market_p": 0.6226,
+   "roi": -0.0255,
+   "units": -25.3
+  }
+ },
+ "EV rule: model EV >= 3% at book price": {
+  "Corners": {
+   "bets": 375,
+   "hit": 0.5387,
+   "model_p": 0.5965,
+   "market_p": 0.4988,
+   "roi": -0.0122,
+   "units": -4.6
+  },
+  "Team corners": {
+   "bets": 848,
+   "hit": 0.5413,
+   "model_p": 0.601,
+   "market_p": 0.4975,
+   "roi": 0.0109,
+   "units": 9.2
+  },
+  "Team total": {
+   "bets": 262,
+   "hit": 0.5458,
+   "model_p": 0.5195,
+   "market_p": 0.4586,
+   "roi": 0.112,
+   "units": 29.4
+  }
+ },
+ "EV >= 3% and model within 8 pts of market": {
+  "Corners": {
+   "bets": 118,
+   "hit": 0.5339,
+   "model_p": 0.5639,
+   "market_p": 0.4941,
+   "roi": -0.0204,
+   "units": -2.4
+  },
+  "Team corners": {
+   "bets": 269,
+   "hit": 0.5576,
+   "model_p": 0.564,
+   "market_p": 0.4962,
+   "roi": 0.0496,
+   "units": 13.3
+  },
+  "Team total": {
+   "bets": 235,
+   "hit": 0.5234,
+   "model_p": 0.5096,
+   "market_p": 0.4534,
+   "roi": 0.0836,
+   "units": 19.6
+  }
+ },
+ "EV >= 6%": {
+  "Corners": {
+   "bets": 269,
+   "hit": 0.5353,
+   "model_p": 0.6065,
+   "market_p": 0.4976,
+   "roi": -0.0129,
+   "units": -3.5
+  },
+  "Team corners": {
+   "bets": 652,
+   "hit": 0.5383,
+   "model_p": 0.6093,
+   "market_p": 0.4945,
+   "roi": 0.0115,
+   "units": 7.5
+  },
+  "Team total": {
+   "bets": 120,
+   "hit": 0.5167,
+   "model_p": 0.5067,
+   "market_p": 0.4355,
+   "roi": 0.1127,
+   "units": 13.5
+  }
+ },
+ "calibration": {
+  "Corners": {
+   "(0.0, 0.3]": {
+    "n": 6,
+    "model": 0.28,
+    "market": 0.465,
+    "actual": 0.333
+   },
+   "(0.3, 0.45]": {
+    "n": 473,
+    "model": 0.404,
+    "market": 0.484,
+    "actual": 0.438
+   },
+   "(0.45, 0.55]": {
+    "n": 702,
+    "model": 0.5,
+    "market": 0.5,
+    "actual": 0.5
+   },
+   "(0.55, 0.7]": {
+    "n": 473,
+    "model": 0.596,
+    "market": 0.516,
+    "actual": 0.562
+   },
+   "(0.7, 1.0]": {
+    "n": 6,
+    "model": 0.72,
+    "market": 0.535,
+    "actual": 0.667
+   },
+   "brier model vs market": [
+    0.2507,
+    0.2493
+   ]
+  },
+  "Team corners": {
+   "(0.0, 0.3]": {
+    "n": 46,
+    "model": 0.272,
+    "market": 0.453,
+    "actual": 0.413
+   },
+   "(0.3, 0.45]": {
+    "n": 956,
+    "model": 0.398,
+    "market": 0.478,
+    "actual": 0.449
+   },
+   "(0.45, 0.55]": {
+    "n": 1296,
+    "model": 0.5,
+    "market": 0.5,
+    "actual": 0.5
+   },
+   "(0.55, 0.7]": {
+    "n": 956,
+    "model": 0.602,
+    "market": 0.522,
+    "actual": 0.551
+   },
+   "(0.7, 1.0]": {
+    "n": 46,
+    "model": 0.728,
+    "market": 0.547,
+    "actual": 0.587
+   },
+   "brier model vs market": [
+    0.2501,
+    0.2471
+   ]
+  },
+  "Team total": {
+   "(0.0, 0.3]": {
+    "n": 53,
+    "model": 0.287,
+    "market": 0.343,
+    "actual": 0.245
+   },
+   "(0.3, 0.45]": {
+    "n": 1178,
+    "model": 0.381,
+    "market": 0.391,
+    "actual": 0.37
+   },
+   "(0.45, 0.55]": {
+    "n": 858,
+    "model": 0.5,
+    "market": 0.5,
+    "actual": 0.5
+   },
+   "(0.55, 0.7]": {
+    "n": 1178,
+    "model": 0.619,
+    "market": 0.609,
+    "actual": 0.63
+   },
+   "(0.7, 1.0]": {
+    "n": 53,
+    "model": 0.713,
+    "market": 0.657,
+    "actual": 0.755
+   },
+   "brier model vs market": [
+    0.2344,
+    0.2364
+   ]
+  }
+ }
+}
