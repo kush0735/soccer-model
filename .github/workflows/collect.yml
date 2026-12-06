@@ -1,0 +1,24 @@
+name: collect history
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "Collect finished games from this date"
+        default: "2024-07-01"
+permissions:
+  contents: write
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip -q install pandas pyarrow gspread google-auth requests numpy
+      - run: python scripts/collect_sgo_history.py "${{ inputs.start }}"
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+      - run: |
+          git config user.name "live-model-bot"; git config user.email "actions@users.noreply.github.com"
+          git add data/collected && git commit -m "collected: SportsGameOdds history" && git push || echo "nothing new"
