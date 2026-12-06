@@ -1,0 +1,18 @@
+name: probe
+on: workflow_dispatch
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pip -q install pandas lxml html5lib >/dev/null
+          python3 - <<'PY'
+          import requests, pandas as pd, io
+          UA={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"}
+          for u in ["https://footystats.org/england/premier-league/xg","https://footystats.org/spain/la-liga/xg"]:
+              r=requests.get(u,headers=UA,timeout=30); print(u, r.status_code, len(r.text))
+              try:
+                  ts=pd.read_html(io.StringIO(r.text)); print('tables',len(ts))
+                  for t in ts[:4]: print(t.shape, list(t.columns)[:12]); print(t.head(4).to_string()[:700])
+              except Exception as e: print('no tables', e, r.text[:300])
+          PY
