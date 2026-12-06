@@ -180,7 +180,11 @@ class Book:
         else:
             creds = Credentials.from_service_account_file(os.environ["GOOGLE_APPLICATION_CREDENTIALS"], scopes=scopes)
         self.gc = gspread.authorize(creds)
-        self.sh = self.gc.open_by_key(sheet_id)
+        try:
+            self.sh = self.gc.open_by_key(sheet_id)
+        except PermissionError:
+            raise SystemExit(f"The Sheet is not shared with the service account. Open the Sheet -> Share -> add "
+                             f"{creds.service_account_email} as Editor, then run again.")
         self._ws = {w.title: w for w in self.sh.worksheets()}
 
     def ws(self, title, rows=200, cols=26, hidden=False):
