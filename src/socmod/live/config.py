@@ -74,6 +74,7 @@ class Settings:
     odds_api_key: str = ""
     odds_regions: str = "us,eu"
     odds_props: bool = True                  # team totals (event endpoint, extra credits)
+    sgo_key: str = ""                        # SportsGameOdds (preferred when set; The Odds API is the fallback)
     api_football_key: str = ""
     injury_on: bool = True
     injury_scale: float = 1.0
@@ -97,4 +98,5 @@ SETTINGS_LABELS = {
     "PY: weight on model vs market (bets)": "w_model", "PY: STRONG winner at": "strong_win",
     "PY: LEAN winner at": "lean_win", "PY: LEAN winner gap": "lean_gap", "PY: value bets min model %": "value_min_p",
     "PY: Odds API team totals (Y/N)": "odds_props",
+    "PY: SportsGameOdds key": "sgo_key",
 }

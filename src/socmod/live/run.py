@@ -10,6 +10,7 @@ logs -> grading -> results tabs -> status lines on the Settings tab.
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime as dt
 import json
 import logging
@@ -29,6 +30,7 @@ from .names import UNMATCHED, canon
 from .sources import espn, football_data as fd, injuries as INJ, understat
 from .sources.http import scrub
 from .sources.odds_api import OddsApi
+from .sources.sgo import SGO
 
 log = logging.getLogger("socmod.live")
 
@@ -93,12 +95,13 @@ def odds_step(book, S: Settings, fx: pd.DataFrame, now: pd.Timestamp, status: di
             store[c] = pd.to_numeric(store[c], errors="coerce")
         store = store[store.kickoff > now - pd.Timedelta(days=3)]
     state = _state(book)
-    if not S.odds_api_key:
-        status["Odds"] = "no Odds API key (Settings: The Odds API key, or the ODDS_API_KEY secret)"
+    if not S.odds_api_key and not S.sgo_key:
+        status["Odds"] = "no odds key (Settings: PY: SportsGameOdds key, or The Odds API key)"
         return store
-    api = OddsApi(S.odds_api_key, S.odds_regions)
+    api = OddsApi(S.odds_api_key, S.odds_regions) if S.odds_api_key else None
+    sgo = SGO(S.sgo_key) if S.sgo_key else None
     books = [b.strip() for b in S.my_books.split(",") if b.strip()]
-    new = []
+    new, used = [], collections.Counter()
     for lg in S.leagues:
         up = fx[(fx.lg == lg.fd)] if len(fx) else fx
         if not len(up):
@@ -109,21 +112,33 @@ def odds_step(book, S: Settings, fx: pd.DataFrame, now: pd.Timestamp, status: di
         due = force or (mins <= 48 * 60 and (age >= 120 or (mins <= 180 and age >= 18)))
         if not due:
             continue
-        d = api.league_odds(lg.fd, lg.odds_api, books)
+        d = pd.DataFrame()
+        if sgo is not None:   # one call per league: every market incl. team totals and corners
+            try:
+                d = sgo.league_odds(lg.fd, books, now - pd.Timedelta(hours=1), now + pd.Timedelta(days=S.days_ahead + 1))
+            except Exception as e:
+                sgo.problems.append(f"{lg.code}: {str(e)[:80]}")
+            if len(d):
+                used["SportsGameOdds"] += 1
+        has_sharp = len(d) and ((d.book == "pinnacle") & (d.market == "h2h")).any()
+        if not has_sharp and api is not None:   # backup: The Odds API when SGO has no Pinnacle 1X2
+            d2 = api.league_odds(lg.fd, lg.odds_api, books)
+            if len(d2):
+                d = pd.concat([d, d2], ignore_index=True) if len(d) else d2
+                used["The Odds API"] += 1
+                if S.odds_props:
+                    for eid, g in d2.groupby("event_id"):
+                        ko = g.kickoff.iloc[0]
+                        m2 = (ko - now).total_seconds() / 60
+                        lt = pd.Timestamp(state.get(f"tt_{eid}", "2000-01-01T00:00:00Z"))
+                        if 0 < m2 <= 30 * 60 and ((now - lt).total_seconds() / 60 >= 180 or (m2 <= 120 and (now - lt).total_seconds() / 60 >= 18)):
+                            t = api.event_team_totals(lg.fd, lg.odds_api, eid, books)
+                            if len(t):
+                                new.append(t)
+                            state[f"tt_{eid}"] = now.isoformat()
         if len(d):
             new.append(d)
             state[f"pull_{lg.code}"] = now.isoformat()
-            # team totals: games within 30 h, every 3 h (every run in the last 2 h)
-            if S.odds_props:
-                for eid, g in d.groupby("event_id"):
-                    ko = g.kickoff.iloc[0]
-                    m2 = (ko - now).total_seconds() / 60
-                    lt = pd.Timestamp(state.get(f"tt_{eid}", "2000-01-01T00:00:00Z"))
-                    if 0 < m2 <= 30 * 60 and ((now - lt).total_seconds() / 60 >= 180 or (m2 <= 120 and (now - lt).total_seconds() / 60 >= 18)):
-                        t = api.event_team_totals(lg.fd, lg.odds_api, eid, books)
-                        if len(t):
-                            new.append(t)
-                        state[f"tt_{eid}"] = now.isoformat()
     if new:
         nd = pd.concat(new, ignore_index=True)
         nd["kickoff"] = pd.to_datetime(nd.kickoff, utc=True)
@@ -141,9 +156,16 @@ def odds_step(book, S: Settings, fx: pd.DataFrame, now: pd.Timestamp, status: di
         store["pulled_at"] = pd.to_datetime(store.pulled_at, utc=True)
         for c in ("point", "price"):
             store[c] = pd.to_numeric(store[c], errors="coerce")
-    status["Odds"] = (f"{len(new)} pulls this run · credits left {api.remaining}" if api.remaining is not None else
-                      f"{len(new)} pulls this run") + (f" · {api.problems[0]}" if api.problems else "")
-    state["odds_remaining"] = api.remaining if api.remaining is not None else state.get("odds_remaining", "")
+    parts = [f"{k} x{v}" for k, v in used.items()] or ["no pull due"]
+    if api is not None and api.remaining is not None:
+        parts.append(f"Odds API credits left {api.remaining}")
+        state["odds_remaining"] = api.remaining
+    probs = (sgo.problems if sgo else []) + (api.problems if api else [])
+    if probs:
+        parts.append("problem: " + probs[0])
+    status["Odds"] = " · ".join(parts)
+    if sgo is not None and sgo.seen:
+        status["SGO markets"] = ", ".join(f"{k} {v}" for k, v in sgo.seen.most_common(8))
     _save_state(book, state)
     if book:
         book.write_table(tab("_Odds"), store[ODDS_HDR] if len(store) else pd.DataFrame(columns=ODDS_HDR))

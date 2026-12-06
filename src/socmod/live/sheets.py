@@ -221,6 +221,7 @@ class Book:
                 pass
         S.odds_api_key = os.environ.get("ODDS_API_KEY") or S.odds_api_key
         S.api_football_key = os.environ.get("API_FOOTBALL_KEY") or S.api_football_key
+        S.sgo_key = (S.sgo_key or os.environ.get("SGO_API_KEY") or "").strip()   # the Settings tab wins: easy to update weekly
         return S
 
     # ---------- plain tables (logs / state)

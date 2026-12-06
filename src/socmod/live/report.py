@@ -17,6 +17,7 @@ SETTING_ROWS = {
     "PY: LEAN winner gap": (0.08, "Below these the board says No clear winner and shows the double chance."),
     "PY: value bets min model %": (0.58, "Team totals and corners listed when the model is at least this sure."),
     "PY: Odds API team totals (Y/N)": ("Y", "Y = pull team-total prices per game (extra credits, games within 30 h)."),
+    "PY: SportsGameOdds key": ("", "Paste your SportsGameOdds key here (update it here when it changes). Used first; The Odds API is the backup."),
 }
 TIER_STYLE = {"STRONG": (C["strongBg"], C["strong"]), "LEAN": (C["leanBg"], C["lean"]), "NO CLEAR WINNER": (C["noneBg"], C["none"])}
 num = lambda x: pd.to_numeric(x, errors="coerce")

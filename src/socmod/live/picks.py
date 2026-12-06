@@ -210,18 +210,29 @@ def value_bets(row, mk, corners, S):
                         ev=(p * bp["price"] - 1) if bp else np.nan))
     if corners is not None and np.isfinite(corners.get("h", np.nan)):
         c = corners
+        cl = mk.get("corners", []) if mk else []
+
+        def book_line(market, prefix, mean):
+            pts = [t["point"] for t in cl if t["market"] == market and t["outcome"].startswith(prefix) and t["point"] is not None]
+            return float(pd.Series(pts).mode().iloc[0]) if pts else max(0.5, np.floor(mean) + 0.5)
+
+        def book_price(market, outcome, line):
+            ps = [t for t in cl if t["market"] == market and t["outcome"] == outcome and abs(t["point"] - line) < 1e-9 and t["book"] != "pinnacle"]
+            return max(ps, key=lambda t: t["price"]) if ps else None
+
         m = c["lgm"] + 0.65 * (c["h"] + c["a"] - c["lgm"])
-        line = max(0.5, np.floor(m) + 0.5)
-        po = nb_over(m, c["phiT"], line); oc = "Over" if po >= 0.5 else "Under"; p = max(po, 1 - po)
-        if p >= S.value_min_p:
-            out.append(dict(market="Corners", pick=f"{oc} {line:g} corners", subj="total", stat="corners", side=oc, line=line, p=p,
-                            proj=f"{m:.1f}", fair=fair_am(p), book="", book_am="", ev=np.nan))
-        for side, team, mm in (("home", row.home, c["h"]), ("away", row.away, c["a"])):
-            line = max(0.5, np.floor(mm) + 0.5)
-            po = nb_over(mm, c["phiTeam"], line); oc = "Over" if po >= 0.5 else "Under"; p = max(po, 1 - po)
-            if p >= S.value_min_p:
-                out.append(dict(market="Team corners", pick=f"{team} {oc} {line:g} corners", subj=side, stat="corners", side=oc,
-                                line=line, p=p, proj=f"{mm:.1f}", fair=fair_am(p), book="", book_am="", ev=np.nan))
+        specs = [("Corners", "corners", "", "total", f"", m, c["phiT"])] + \
+                [("Team corners", "team_corners", f"{side}_", side, f"{team} ", mm, c["phiTeam"])
+                 for side, team, mm in (("home", row.home, c["h"]), ("away", row.away, c["a"]))]
+        for label, mkt_key, prefix, subj, who, mean, phi in specs:
+            line = book_line(mkt_key, prefix, mean)
+            po = nb_over(mean, phi, line); oc = "Over" if po >= 0.5 else "Under"; p = max(po, 1 - po)
+            if p < S.value_min_p:
+                continue
+            bp = book_price(mkt_key, f"{prefix}{oc.lower()}", line)
+            out.append(dict(market=label, pick=f"{who}{oc} {line:g} corners", subj=subj, stat="corners", side=oc, line=line, p=p,
+                            proj=f"{mean:.1f}", fair=fair_am(p), book=BOOK_NAMES.get(bp["book"], bp["book"]) if bp else "",
+                            book_am=dec_to_am(bp["price"]) if bp else "", ev=(p * bp["price"] - 1) if bp else np.nan))
     return out
 
 

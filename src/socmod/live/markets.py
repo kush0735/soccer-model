@@ -88,4 +88,6 @@ def summarize(odds: pd.DataFrame, rho=-0.08, my_books=()) -> dict:
     # team totals (all books incl. Pinnacle, for the line)
     tt = odds[odds.market == "team_totals"]
     out["team_totals"] = tt[["book", "outcome", "point", "price"]].to_dict("records") if len(tt) else []
+    cc = odds[odds.market.isin(["corners", "team_corners"])]
+    out["corners"] = cc[["book", "market", "outcome", "point", "price"]].to_dict("records") if len(cc) else []
     return out
