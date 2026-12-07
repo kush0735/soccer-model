@@ -747,6 +747,14 @@ def publish(book, hist: pd.DataFrame, rows_out: list[dict], now: pd.Timestamp, s
             if cand and cand in book._ws:
                 nav[nm] = book._ws[cand].id
                 break
+    trows = []
+    for lg, L_ in leagues.items():
+        for t, v in sorted(L_.table.items(), key=lambda kv: kv[1]["rank"]):
+            s_ = L_.stats[t]
+            trows.append(dict(league=BY_FD[lg].code, pos=v["rank"], team=t, p=s_["gp"], w=s_["w"], d=s_["d"], l=s_["l"],
+                              gf=int(round(s_["gf"] * s_["gp"])), ga=int(round(s_["ga"] * s_["gp"])), gd=v["gd"], pts=v["pts"]))
+    if trows:
+        book.write_table(tab("_Tables"), pd.DataFrame(trows), hidden=True)
     tpl, pick_row = build_template(nav)
     df = data_frame(tpl, games)
     book.write_table(tab(DATA_TAB), df, hidden=True)
