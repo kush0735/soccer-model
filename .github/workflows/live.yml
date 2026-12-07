@@ -13,6 +13,10 @@ on:
         description: "Pull odds for every league now"
         type: boolean
         default: false
+      preview_layouts:
+        description: "Write the Match Insights layout previews"
+        type: boolean
+        default: false
 
 concurrency:
   group: live-model
@@ -59,6 +63,7 @@ jobs:
           ARGS=""
           if [ "${{ inputs.train }}" = "true" ]; then ARGS="$ARGS --train"; fi
           if [ "${{ inputs.force_odds }}" = "true" ]; then ARGS="$ARGS --force-odds"; fi
+          if [ "${{ inputs.preview_layouts }}" = "true" ]; then ARGS="$ARGS --preview-layouts"; fi
           python -m socmod.live.run $ARGS
 
       - name: Save data + model cache (only when something changed)

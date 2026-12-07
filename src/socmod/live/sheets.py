@@ -37,6 +37,15 @@ def _clean(v):
     return v
 
 
+def _a1(c: int) -> str:
+    s = ""
+    c += 1
+    while c:
+        c, r = divmod(c - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
 class Painter:
     """Collects values and formats for one tab."""
 
@@ -268,6 +277,10 @@ class Book:
             for (r, c), v in p.cells.items():
                 grid[r][c] = v
             w.update(grid, "A1", value_input_option="RAW")
+            # formulas (e.g. SPARKLINE bars) need USER_ENTERED; write only those cells
+            fx = [{"range": f"{_a1(c)}{r + 1}", "values": [[v]]} for (r, c), v in p.cells.items() if isinstance(v, str) and v.startswith("=")]
+            for i in range(0, len(fx), 400):
+                w.batch_update(fx[i:i + 400], value_input_option="USER_ENTERED")
 
     def set_outputs(self, items: dict):
         """Write status lines into the Settings tab's 'Python run' block (created if missing)."""

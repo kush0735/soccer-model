@@ -359,6 +359,7 @@ def main(argv=None):
     ap.add_argument("--train", action="store_true")
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--force-odds", action="store_true")
+    ap.add_argument("--preview-layouts", action="store_true")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     t0 = time.time()
@@ -469,6 +470,11 @@ def main(argv=None):
     _write_log(book, "_Value Log", val_log)
     # ---- tabs
     tabs = R.build_tabs(rows_out, proj_log, pick_log, val_log, S, now_et(), meta, status, inj if len(up) and S.injury_on else pd.DataFrame())
+    if a.preview_layouts and rows_out:
+        from . import insights as INS
+        FS = [INS.game_facts(hist, g) for g in rows_out]
+        tabs = {"Layout A": (INS.layout_a(FS[0]), 0, "#f59e0b"), "Layout B": (INS.layout_b(FS[0]), 0, "#f59e0b"),
+                "Layout C": (INS.layout_c(FS[0]), 0, "#f59e0b"), "Layout D": (INS.layout_d(FS), 1, "#f59e0b")}
     if book:
         for name, (painter, freeze, color) in tabs.items():
             book.paint(tab(name), painter, freeze, color)
