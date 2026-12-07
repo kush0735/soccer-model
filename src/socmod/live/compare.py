@@ -25,7 +25,11 @@ def read_apps_log(book, title: str) -> pd.DataFrame:
 
 
 def _n(s):
-    return pd.to_numeric(s, errors="coerce")
+    """Numbers as the sheet shows them: '+0.91', '-1.2%', '45%' -> floats (percent -> fraction)."""
+    t = pd.Series(s).astype(str).str.replace(",", "").str.replace("+", "", regex=False).str.strip()
+    pc = t.str.endswith("%")
+    v = pd.to_numeric(t.str.rstrip("%"), errors="coerce")
+    return v.where(~pc, v / 100).values if not isinstance(s, pd.Series) else v.where(~pc, v / 100).set_axis(s.index)
 
 
 def _res(x):
