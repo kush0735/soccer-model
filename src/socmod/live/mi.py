@@ -354,11 +354,11 @@ def _agg(tr: pd.DataFrame) -> dict:
     return o
 
 
-H2H_LEAGUES = {"I1", "SP1"}   # Serie A and La Liga break ties on head-to-head first; EPL / Bundesliga / Ligue 1 on goal difference
+H2H_LEAGUES = {"SP1"}   # La Liga ranks ties on head-to-head during the season; Serie A tables (like EPL / Bundesliga / Ligue 1) use goal difference, then goals scored
 
 
 def _standings(cur: pd.DataFrame, tab_: dict, h2h_first: bool) -> list:
-    """Official-style ordering: points, then (Serie A / La Liga) the head-to-head mini-league among the tied teams,
+    """Official-style ordering: points, then (La Liga) the head-to-head mini-league among the tied teams,
     then goal difference, then goals scored."""
     base = lambda t: (-tab_[t][1], -tab_[t][3])
     out = []
