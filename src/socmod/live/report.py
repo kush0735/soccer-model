@@ -113,7 +113,7 @@ def projections(rows, stamp, meta):
             dict(h="MODEL H / D / A", key="hda", align="CENTER"), dict(h="PINNACLE H / D / A", key="mhda", align="CENTER"),
             dict(h="MARKET xG", key="mk", align="CENTER"), dict(h="MR xG", key="mr", align="CENTER"), dict(h="DC xG", key="dc", align="CENTER"),
             dict(h="XG-RATING", key="xg", align="CENTER"), dict(h="SOURCE", key="src", align="CENTER"),
-            dict(h="SPREAD: MODEL FAIR", key="fah", align="CENTER"), dict(h="SPREAD: PINNACLE", key="pah", align="CENTER"),
+            dict(h="SPREAD: MODEL FAIR", key="fah", align="CENTER"), dict(h="SPREAD: PINNACLE (HALF LINE)", key="pah", align="CENTER"),
             dict(h="TOTAL: MODEL FAIR", key="ftot", align="CENTER"), dict(h="TOTAL: PINNACLE", key="ptot", align="CENTER"),
             dict(h="INJURY ADJ", key="inj", align="CENTER"), dict(h="GAMES (H/A)", key="gp", align="CENTER"), dict(h="TIER", key="tier", align="CENTER")]
     trs = []
@@ -125,7 +125,7 @@ def projections(rows, stamp, meta):
                         mhda=(f"{mk['pH']:.0%} / {mk['pD']:.0%} / {mk['pA']:.0%}" if np.isfinite(mk.get("pH", np.nan)) else "—"),
                         mk=f2(mk.get("mk_lh", np.nan), mk.get("mk_la", np.nan)), mr=f2(pp.mr_lh, pp.mr_la), dc=f2(pp.dc_lh, pp.dc_la),
                         xg=f2(pp.xg_lh, pp.xg_la), src=pp.model_src, fah=f"{f.home[:12]} {fmt_line(c['fair_ah'])}",
-                        pah=(f"{f.home[:12]} {fmt_line(mk['ah_line'])} ({mk['p_ah_home']:.0%})" if np.isfinite(mk.get("ah_line", np.nan)) else "—"),
+                        pah=(f"{f.home[:12]} {fmt_line(c['ah_line'])} ({c['ah_mk_p']:.0%})" if np.isfinite(c.get("ah_mk_p", np.nan)) else "—"),
                         ftot=f"{c['fair_tot']:g}", ptot=(f"{mk['tot_line']:g} (O {mk['p_over']:.0%})" if np.isfinite(mk.get("tot_line", np.nan)) else "—"),
                         inj=(f"{g['inj'][0]:+.2f} / {g['inj'][1]:+.2f}" if any(abs(x) > 0.005 for x in g["inj"]) else ""),
                         gp=f"{int(pp.gamesH)}/{int(pp.gamesA)}", tier=c["tier"].replace("NO CLEAR WINNER", "NO CLEAR"), _tier=c["tier"]))

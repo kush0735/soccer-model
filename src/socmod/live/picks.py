@@ -3,7 +3,8 @@
 Projection calls (independent model, no odds):
   * Winner + confidence tier (#1): STRONG when the top result is >= 60%; LEAN when >= 47% and at least
     8 points clear of the next; otherwise NO CLEAR WINNER and the safer double chance is shown.
-  * Spread call and total call at the sharp main line (#2), with the model's own fair line beside them.
+  * Spread call at the half line (±0.5, ±1.5, …) nearest the sharp main line; total call at the sharp main line (#2),
+    with the model's own fair lines beside them. Spread bets are only priced on half lines.
 
 Bets (priced): one side bet per game (moneyline OR spread, whichever scores higher, always on the
 projected side) and one total bet (projected side). Probabilities for pricing are the model blended
@@ -18,7 +19,8 @@ import pandas as pd
 from ..core import fair_line, home_ah_wl, over_wl, probs1x2, score_mat, share
 from .markets import BOOK_NAMES, dec_to_am
 
-AH_GRID = np.arange(-3.5, 3.51, 0.25)
+AH_GRID = np.arange(-3.5, 3.51, 1.0)   # half lines only (-3.5 … +3.5): the user's books don't offer quarter / whole spreads
+HALF = lambda x: np.isfinite(x) and abs(abs(x) % 1 - 0.5) < 1e-9
 TOT_GRID = np.arange(0.5, 6.01, 0.25)
 
 
@@ -92,9 +94,17 @@ def game_calls(row: pd.Series, mk: dict, S) -> dict:
     # fair lines
     fa, _ = fair_line(Mm, "ah", AH_GRID); ft, _ = fair_line(Mm, "over", TOT_GRID)
     o["fair_ah"], o["fair_tot"] = float(fa[0]), float(ft[0])
-    # calls at the sharp main line
+    # market score matrix (for the half-line spread choice and for bet pricing)
+    Mk = score_mat([mk["mk_lh"]], [mk["mk_la"]], rho) if np.isfinite(mk.get("mk_lh", np.nan)) else None
+    # calls: spread at the half line nearest the sharp main line (the one the market prices closest to 50/50)
     L, T = mk.get("ah_line", np.nan), mk.get("tot_line", np.nan)
     if np.isfinite(L):
+        cands = [h for h in np.arange(-3.5, 3.51, 1.0) if abs(h - L) <= 0.75 + 1e-9]
+        ref = Mk if Mk is not None else Mm
+        def bal(h):
+            w_, l_ = home_ah_wl(ref, np.array([h])); return abs(float(share(w_, l_)[0]) - 0.5)
+        L = min(cands, key=bal)
+        wk_, lk_ = home_ah_wl(ref, np.array([L])); o["ah_mk_p"] = float(share(wk_, lk_)[0]) if Mk is not None else np.nan
         w, l = home_ah_wl(Mm, np.array([L])); s = float(share(w, l)[0])
         side = "home" if s >= 0.5 else "away"
         o.update(ah_line=L, ah_side=side, ah_p=s if side == "home" else 1 - s,
@@ -110,9 +120,8 @@ def game_calls(row: pd.Series, mk: dict, S) -> dict:
         bh = float(np.exp(w * np.log(row.lh) + (1 - w) * np.log(mk["mk_lh"])))
         ba = float(np.exp(w * np.log(row.la) + (1 - w) * np.log(mk["mk_la"])))
         Mb = score_mat([bh], [ba], rho)
-        Mk = score_mat([mk["mk_lh"]], [mk["mk_la"]], rho)
     else:
-        Mb, Mk = None, None
+        Mb = None
     o["bets"] = []
     if Mb is None or not mk.get("prices"):
         return o
@@ -125,7 +134,7 @@ def game_calls(row: pd.Series, mk: dict, S) -> dict:
         # projection direction only
         if mkt == "h2h" and (side_out is None or tier == "NO CLEAR WINNER" or oc != side_out):
             continue
-        if mkt == "spreads" and ("ah_side" not in o or oc != o["ah_side"]):
+        if mkt == "spreads" and ("ah_side" not in o or oc != o["ah_side"] or not HALF(pt)):
             continue
         if mkt == "totals" and ("tot_side" not in o or oc != o["tot_side"]):
             continue
