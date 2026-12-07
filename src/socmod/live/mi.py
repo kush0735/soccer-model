@@ -532,7 +532,7 @@ def game_slots(LG: League, g: dict, stamp: str) -> tuple[str, dict]:
         put("s.best", "No bet clears the EV bar" if bb else "No line yet")
     calls = [f"Winner: {c['winner_call']}" if c["tier"] == "NO CLEAR WINNER" else f"Winner: {c['winner_call']} ({c['tier'].title()})"]
     if c.get("ah_call"):
-        calls.append(f"Spread: {c['ah_call']} · {c['ah_p']:.0%}")
+        calls.append(f"Spread (projection only): {c['ah_call']} · {c['ah_p']:.0%}")
     if c.get("tot_call"):
         calls.append(f"Total: {c['tot_call']} · {c['tot_p']:.0%}")
     put("s.calls", "   ·   ".join(calls))

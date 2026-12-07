@@ -61,7 +61,7 @@ class Settings:
     lean_win: float = 0.47                   # top >= this and gap to 2nd >= lean_gap -> LEAN
     lean_gap: float = 0.08
     # --- market blend used for bets (model share; the rest is the sharp no-vig market)
-    w_model: float = 0.35
+    w_model: float = 0.20   # backtest 2024-26: best price + 0.2 model weight = +3.6% ROI, beat the close 67%
     # --- bet grading
     lean_ev: float = 0.02
     bet_ev: float = 0.03
@@ -69,7 +69,8 @@ class Settings:
     min_odds: int = -300
     my_books: str = "draftkings,fanduel,betmgm"
     # --- value bets (team totals, corners): model only
-    value_min_p: float = 0.58
+    value_min_p: float = 0.58   # (old rule, no longer used)
+    tt_min_ev: float = 0.03     # team totals listed when model EV at your book's price is at least this
     # --- Odds API
     odds_api_key: str = ""
     odds_regions: str = "us,eu"
@@ -96,7 +97,7 @@ SETTINGS_LABELS = {
     "Max believable edge (win %)": "max_edge",
     # new (Python) settings - added to the Settings tab automatically
     "PY: weight on model vs market (bets)": "w_model", "PY: STRONG winner at": "strong_win",
-    "PY: LEAN winner at": "lean_win", "PY: LEAN winner gap": "lean_gap", "PY: value bets min model %": "value_min_p",
+    "PY: LEAN winner at": "lean_win", "PY: LEAN winner gap": "lean_gap", "PY: team totals min EV": "tt_min_ev",
     "PY: Odds API team totals (Y/N)": "odds_props",
     "PY: SportsGameOdds key": "sgo_key",
 }

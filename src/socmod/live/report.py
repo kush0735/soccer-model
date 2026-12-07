@@ -11,11 +11,11 @@ from .picks import fmt_line
 from .sheets import C, Painter
 
 SETTING_ROWS = {
-    "PY: weight on model vs market (bets)": (0.35, "Share of the model in the probabilities used to price bets; the rest is Pinnacle's no-vig market. 0 = market only."),
+    "PY: weight on model vs market (bets)": (0.20, "Share of the model in the probabilities used to price bets; the rest is Pinnacle's no-vig market. 0 = market only."),
     "PY: STRONG winner at": (0.60, "Winner call is STRONG when the top result is at least this likely."),
     "PY: LEAN winner at": (0.47, "LEAN when the top result is at least this likely and clear of the next by the gap below."),
     "PY: LEAN winner gap": (0.08, "Below these the board says No clear winner and shows the double chance."),
-    "PY: value bets min model %": (0.58, "Team totals and corners listed when the model is at least this sure."),
+    "PY: team totals min EV": (0.03, "Team totals listed when the model's EV at your book's price is at least this (backtest: +11% ROI at 3%). Corners are hidden: the market beats the model there."),
     "PY: Odds API team totals (Y/N)": ("Y", "Y = pull team-total prices per game (extra credits, games within 30 h)."),
     "PY: SportsGameOdds key": ("", "Paste your SportsGameOdds key here (update it here when it changes). Used first; The Odds API is the backup."),
 }
@@ -37,10 +37,10 @@ def quick_board(rows, S, stamp, status):
     p = Painter(-1, 14)
     p.widths([200, 46, 118, 170, 104, 58, 66, 150, 62, 104, 62, 200, 54, 14])
     p.title("⚡ QUICK BOARD", f"Updated {stamp} · Winner tiers: STRONG ≥ {S.strong_win:.0%}, LEAN ≥ {S.lean_win:.0%} and {S.lean_gap:.0%} clear, otherwise No clear winner "
-                            f"(double chance shown) · Spread and total calls are at Pinnacle's main line · Best bet = BET/LEAN at your books (score 0-10) · * = Pinnacle-only price")
+                            f"(double chance shown) · Spread call = projection only (half line near Pinnacle's main line; at the opening line it hit ~51% in the backtest, so it is not a bet by itself) · Total call at Pinnacle's main line · Best bet = BET/LEAN at your books (score 0-10) · * = Pinnacle-only price")
     cols = [dict(h="GAME", key="game"), dict(h="LG", key="lg", align="CENTER"), dict(h="KICKOFF (ET)", key="ko"),
             dict(h="WINNER CALL", key="winner"), dict(h="CONFIDENCE", key="tier", align="CENTER"), dict(h="WIN %", key="winp", align="CENTER"),
-            dict(h="PROJ SCORE", key="score", align="CENTER"), dict(h="SPREAD (MAIN LINE)", key="ah"), dict(h="COVER %", key="ahp", align="CENTER"),
+            dict(h="PROJ SCORE", key="score", align="CENTER"), dict(h="SPREAD CALL (PROJECTION ONLY)", key="ah"), dict(h="COVER %", key="ahp", align="CENTER"),
             dict(h="TOTAL (MAIN LINE)", key="tot"), dict(h="O/U %", key="totp", align="CENTER"), dict(h="BEST BET", key="best"),
             dict(h="SCORE", key="sc", align="CENTER")]
     days = {}
@@ -78,21 +78,21 @@ def quick_board(rows, S, stamp, status):
         p.table(cols, trs, st)
     # value bets
     vb = [(g, v) for g in rows for v in g["value"]]
-    p.section("💎 VALUE BETS — team totals and corners (model only; bet only if your book pays more than the fair odds)", C["purple"])
+    p.section(f"💎 VALUE BETS — team totals with EV ≥ {S.tt_min_ev:.0%} at your books (model chance × best book price). Corners hidden: the market beats the model there.", C["purple"])
     vcols = [dict(h="GAME", key="game"), dict(h="LG", key="lg", align="CENTER"), dict(h="KICKOFF (ET)", key="ko"), dict(h="MARKET", key="mkt"),
              dict(h="PICK", key="pick", span=2), dict(h="MODEL %", key="p", align="CENTER"), dict(h="PROJECTION", key="proj", align="CENTER"),
-             dict(h="FAIR ODDS", key="fair", align="CENTER"), dict(h="BOOK PRICE", key="bp", span=2, align="CENTER"), dict(h="BEATS FAIR?", key="ok", span=2, align="CENTER")]
+             dict(h="FAIR ODDS", key="fair", align="CENTER"), dict(h="BOOK PRICE", key="bp", span=2, align="CENTER"), dict(h="EV", key="ok", span=2, align="CENTER")]
     vrows = []
-    for g, v in sorted(vb, key=lambda t: -t[1]["p"])[:30]:
-        ok = (v["ev"] > 0) if np.isfinite(v["ev"]) else None
+    for g, v in sorted(vb, key=lambda t: -t[1]["ev"])[:30]:
+        ok = True
         vrows.append(dict(game=f"{g['f'].home} vs {g['f'].away}", lg=BY_FD[g["f"].lg].code, ko=_ko(g["f"].kickoff), mkt=v["market"],
                           pick=v["pick"], p=pct(v["p"]), proj=v["proj"], fair=v["fair"],
-                          bp=f"{v['book_am']} {v['book']}".strip() or "—", ok="✅ Yes" if ok else ("❌ No" if ok is False else "check your book"), _ok=ok))
+                          bp=f"{v['book_am']} {v['book']}".strip() or "—", ok=f"{v['ev'] * 100:+.1f}%", _ok=ok))
     if vrows:
         p.table(vcols, vrows, lambda r, k: dict(bg=C["good"] if r["_ok"] else C["bad"], bold=True) if k == "ok" and r["_ok"] is not None else
                 (dict(bold=True) if k == "pick" else None))
     else:
-        p.note("No team total or corner line where the model is sure enough.")
+        p.note("No team total at your books with enough EV right now (team-total prices come from SportsGameOdds).")
     return p
 
 
@@ -335,14 +335,14 @@ def value_results(log, stamp):
     w = (g.result == "WIN").sum(); l = (g.result == "LOSS").sum()
     exp = num(g[g.result != "PUSH"].p).mean()
     hit = w / (w + l) if w + l else np.nan
-    p.title("💎 VALUE BETS — TRACKER (Python)", f"Updated {stamp} · Team totals and corners from the Quick Board (model only). The honest test is whether "
-                                              "the hit rate keeps up with the model's own %.")
+    p.title("💎 VALUE BETS — TRACKER (Python)", f"Updated {stamp} · Team totals from the Quick Board (EV rule since 12/7; corners before 12/7 "
+                                              "were model-only and are kept for the record). The honest test is profit at the logged book price.")
     p.tiles([dict(label="SETTLED", value=str(len(g)), sub=f"{len(op)} still to play", tone="dark"),
              dict(label="WON – LOST", value=f"{w} – {l}", sub=pct(hit) + " hit" if np.isfinite(hit) else ""),
              dict(label="MODEL EXPECTED", value=pct(exp) if np.isfinite(exp) else "—", sub="average model %"),
              dict(label="HIT VS MODEL", value=f"{(hit - exp) * 100:+.0f} pts" if np.isfinite(hit) and np.isfinite(exp) else "—",
                   tone=("good" if hit >= exp else "bad") if np.isfinite(hit) and np.isfinite(exp) else None, sub="positive = beating its own %"),
-             dict(label="WITH A BOOK PRICE", value=str((g.book != "").sum()), sub="bets where the Odds API had the market")])
+             dict(label="WITH A BOOK PRICE", value=str((g.book != "").sum()), sub="bets logged with a book price")])
     p.section("BY MARKET")
     cols = [dict(h="MARKET", key="m", span=2), dict(h="SETTLED", key="n", align="CENTER"), dict(h="WON – LOST", key="wl", align="CENTER"),
             dict(h="HIT RATE", key="h", align="CENTER"), dict(h="MODEL %", key="e", align="CENTER"), dict(h="VS MODEL", key="d", align="CENTER"), dict(h="OPEN", key="o", align="CENTER")]

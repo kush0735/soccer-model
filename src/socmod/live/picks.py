@@ -191,57 +191,33 @@ def fair_am(p):
 
 
 def value_bets(row, mk, corners, S):
-    """Team totals (goals) and corners where the model is >= value_min_p. Model only; the book price is
-    shown when the Odds API has the market, so you can see if it beats the fair odds."""
+    """Team totals with value (backtest 2024-26 vs SportsGameOdds opening prices: EV >= 3% -> +11% ROI on 262 bets;
+    the old 'model >= 58%' rule lost). The PROJECTION is still the model's own: each team's goals come from the
+    model's expected goals (team ratings + ML) through the score grid. The book price only decides whether the
+    bet is listed: EV = model chance x best price at your books - 1, over every line your books offer.
+    Corners are no longer listed: in the same backtest the market beat the corner model."""
     out = []
     Mm = score_mat([row.lh], [row.la], S.rho)[0].reshape(11, 11)
     marg = {"home": Mm.sum(1), "away": Mm.sum(0)}
-    tts = mk.get("team_totals", []) if mk else []
-    for side, team, lam_mk in (("home", row.home, mk.get("mk_lh", np.nan) if mk else np.nan),
-                               ("away", row.away, mk.get("mk_la", np.nan) if mk else np.nan)):
-        pts = [t["point"] for t in tts if t["outcome"].startswith(side)]
-        if pts:
-            line = float(pd.Series(pts).mode().iloc[0])
-        else:
-            ref = lam_mk if np.isfinite(lam_mk) else (row.lh if side == "home" else row.la)
-            line = max(0.5, np.floor(ref) + 0.5)
-        pmf = marg[side]
-        po = float(pmf[np.arange(11) > line].sum())
-        oc = "over" if po >= 0.5 else "under"
-        p = po if oc == "over" else 1 - po
-        if p < S.value_min_p:
+    tts = [t for t in (mk.get("team_totals", []) if mk else []) if t["book"] != "pinnacle" and t.get("point") is not None]
+    for side, team, lam in (("home", row.home, row.lh), ("away", row.away, row.la)):
+        best = None
+        for line in sorted({float(t["point"]) for t in tts if t["outcome"].startswith(side)}):
+            po = float(marg[side][np.arange(11) > line].sum())
+            for oc, p in (("over", po), ("under", 1 - po)):
+                ps = [t for t in tts if t["outcome"] == f"{side}_{oc}" and abs(float(t["point"]) - line) < 1e-9]
+                if not ps:
+                    continue
+                bp = max(ps, key=lambda t: t["price"])
+                ev = p * bp["price"] - 1
+                if best is None or ev > best[0]:
+                    best = (ev, line, oc, p, bp)
+        if best is None or best[0] < S.tt_min_ev:
             continue
-        price = [t for t in tts if t["outcome"] == f"{side}_{oc}" and abs(t["point"] - line) < 1e-9 and t["book"] != "pinnacle"]
-        bp = max(price, key=lambda t: t["price"]) if price else None
+        ev, line, oc, p, bp = best
         out.append(dict(market="Team total", pick=f"{team} {oc.title()} {line:g} goals", subj=side, stat="goals", side=oc.title(),
-                        line=line, p=p, proj=f"{(row.lh if side == 'home' else row.la):.2f}", fair=fair_am(p),
-                        book=BOOK_NAMES.get(bp["book"], bp["book"]) if bp else "", book_am=dec_to_am(bp["price"]) if bp else "",
-                        ev=(p * bp["price"] - 1) if bp else np.nan))
-    if corners is not None and np.isfinite(corners.get("h", np.nan)):
-        c = corners
-        cl = mk.get("corners", []) if mk else []
-
-        def book_line(market, prefix, mean):
-            pts = [t["point"] for t in cl if t["market"] == market and t["outcome"].startswith(prefix) and t["point"] is not None]
-            return float(pd.Series(pts).mode().iloc[0]) if pts else max(0.5, np.floor(mean) + 0.5)
-
-        def book_price(market, outcome, line):
-            ps = [t for t in cl if t["market"] == market and t["outcome"] == outcome and abs(t["point"] - line) < 1e-9 and t["book"] != "pinnacle"]
-            return max(ps, key=lambda t: t["price"]) if ps else None
-
-        m = c["lgm"] + 0.65 * (c["h"] + c["a"] - c["lgm"])
-        specs = [("Corners", "corners", "", "total", f"", m, c["phiT"])] + \
-                [("Team corners", "team_corners", f"{side}_", side, f"{team} ", mm, c["phiTeam"])
-                 for side, team, mm in (("home", row.home, c["h"]), ("away", row.away, c["a"]))]
-        for label, mkt_key, prefix, subj, who, mean, phi in specs:
-            line = book_line(mkt_key, prefix, mean)
-            po = nb_over(mean, phi, line); oc = "Over" if po >= 0.5 else "Under"; p = max(po, 1 - po)
-            if p < S.value_min_p:
-                continue
-            bp = book_price(mkt_key, f"{prefix}{oc.lower()}", line)
-            out.append(dict(market=label, pick=f"{who}{oc} {line:g} corners", subj=subj, stat="corners", side=oc, line=line, p=p,
-                            proj=f"{mean:.1f}", fair=fair_am(p), book=BOOK_NAMES.get(bp["book"], bp["book"]) if bp else "",
-                            book_am=dec_to_am(bp["price"]) if bp else "", ev=(p * bp["price"] - 1) if bp else np.nan))
+                        line=line, p=p, proj=f"{lam:.2f}", fair=fair_am(p), book=BOOK_NAMES.get(bp["book"], bp["book"]),
+                        book_am=dec_to_am(bp["price"]), ev=ev))
     return out
 
 
