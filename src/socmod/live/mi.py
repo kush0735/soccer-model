@@ -354,6 +354,30 @@ def _agg(tr: pd.DataFrame) -> dict:
     return o
 
 
+H2H_LEAGUES = {"I1", "SP1"}   # Serie A and La Liga break ties on head-to-head first; EPL / Bundesliga / Ligue 1 on goal difference
+
+
+def _standings(cur: pd.DataFrame, tab_: dict, h2h_first: bool) -> list:
+    """Official-style ordering: points, then (Serie A / La Liga) the head-to-head mini-league among the tied teams,
+    then goal difference, then goals scored."""
+    base = lambda t: (-tab_[t][1], -tab_[t][3])
+    out = []
+    for pts in sorted({v[0] for v in tab_.values()}, reverse=True):
+        grp = [t for t in tab_ if tab_[t][0] == pts]
+        if len(grp) > 1 and h2h_first:
+            m = cur[cur.home.isin(grp) & cur.away.isin(grp) & cur.hg.notna()]
+            mp = {t: [0, 0] for t in grp}
+            for x in m.itertuples():
+                for a, b, ga, gb in ((x.home, x.away, x.hg, x.ag), (x.away, x.home, x.ag, x.hg)):
+                    mp[a][0] += 3 if ga > gb else 1 if ga == gb else 0
+                    mp[a][1] += ga - gb
+            grp.sort(key=lambda t: (-mp[t][0], -mp[t][1]) + base(t))
+        else:
+            grp.sort(key=base)
+        out += grp
+    return out
+
+
 class League:
     def __init__(self, hist: pd.DataFrame, lg: str, day: int):
         g = hist[hist.lg == lg].sort_values("date")
@@ -368,8 +392,8 @@ class League:
         self.stats = {t: _agg(self.tr[self.tr.team == t]) for t in teams}
         self.lg_avg = _agg(self.tr)
         # league table
-        tab_ = {t: (3 * s["w"] + s["d"], (s["gf"] - s["ga"]) * s["gp"], s["gp"]) for t, s in self.stats.items()}
-        order = sorted(tab_, key=lambda t: (-tab_[t][0], -tab_[t][1]))
+        tab_ = {t: (3 * s["w"] + s["d"], (s["gf"] - s["ga"]) * s["gp"], s["gp"], s["gf"] * s["gp"]) for t, s in self.stats.items()}
+        order = _standings(cur, tab_, h2h_first=lg in H2H_LEAGUES)
         self.table = {t: dict(rank=i + 1, pts=tab_[t][0], gd=int(round(tab_[t][1])), gp=tab_[t][2]) for i, t in enumerate(order)}
         # strength (market ratings): net goals/game vs an average team on neutral ground
         self.mu = self.hfa = None
@@ -678,9 +702,35 @@ def data_frame(tpl: Tpl, games: list[tuple[str, dict]]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["key"] + labels)
 
 
-def publish(book, hist: pd.DataFrame, rows_out: list[dict], now: pd.Timestamp, stamp: str) -> str:
+def with_recent_results(hist: pd.DataFrame, ev: pd.DataFrame | None) -> tuple[pd.DataFrame, int]:
+    """football-data.co.uk updates its files a couple of times a week; ESPN finals from the last few days fill the gap
+    so the table, form and last-5 lists are current."""
+    if ev is None or not len(ev) or "completed" not in ev:
+        return hist, 0
+    done = ev[ev.completed.astype(bool) & ev.hg.notna() & ev.ag.notna()]
+    if not len(done):
+        return hist, 0
+    cur_season = hist.groupby("lg").season.max()
+    have = set(zip(hist.lg, hist.season, hist.home, hist.away))
+    add = []
+    for x in done.itertuples():
+        if x.lg not in cur_season:
+            continue
+        sz = int(cur_season[x.lg])
+        if (x.lg, sz, x.home, x.away) in have:
+            continue
+        d = pd.Timestamp(x.kickoff).tz_convert(TZ).tz_localize(None).normalize()
+        add.append(dict(lg=x.lg, season=sz, date=d, home=x.home, away=x.away, hg=float(x.hg), ag=float(x.ag),
+                        hc=getattr(x, "hc", np.nan), ac=getattr(x, "ac", np.nan), day=(d - M.EPOCH).days))
+    if not add:
+        return hist, 0
+    return pd.concat([hist, pd.DataFrame(add)], ignore_index=True).sort_values("date"), len(add)
+
+
+def publish(book, hist: pd.DataFrame, rows_out: list[dict], now: pd.Timestamp, stamp: str, ev: pd.DataFrame | None = None) -> str:
     """Writes the data tab and (re)paints the template when needed. Returns a status line."""
     day = (now.tz_convert(None).normalize() - M.EPOCH).days
+    hist, n_new = with_recent_results(hist, ev)
     leagues = {}
     games = []
     for g in rows_out:
@@ -717,7 +767,7 @@ def publish(book, hist: pd.DataFrame, rows_out: list[dict], now: pd.Timestamp, s
     pick = prev_pick if prev_pick in labels else (labels[0] if labels else "")
     if pick != prev_pick or repainted:
         w.update([[pick]], f"E{pick_row + 1}", value_input_option="RAW")
-    return f"{len(games)} games{' · template repainted' if repainted else ''}"
+    return f"{len(games)} games · {n_new} recent ESPN results added{' · template repainted' if repainted else ''}"
 
 
 def _paint(book, w, tpl: Tpl, pick_row: int, nav: dict):

@@ -481,7 +481,7 @@ def main(argv=None):
         if rows_out:
             try:
                 from . import mi as MI
-                status["Match Insights"] = MI.publish(book, hist, rows_out, now, now_et())
+                status["Match Insights"] = MI.publish(book, hist, rows_out, now, now_et(), ev)
             except Exception as e:
                 status["Match Insights"] = f"failed: {str(e)[:120]}"
                 log.error(scrub(traceback.format_exc()))
@@ -496,6 +496,7 @@ def main(argv=None):
             day = (now.tz_convert(None).normalize() - M.EPOCH).days
             tpl, _ = MI.build_template()
             lgs = {}
+            hist, _ = MI.with_recent_results(hist, ev)
             gs = [MI.game_slots(lgs.setdefault(g["f"].lg, MI.League(hist, g["f"].lg, day)), g, now_et()) for g in rows_out]
             _dry_write("mi_data", MI.data_frame(tpl, gs))
         _dry_write("status", pd.DataFrame(list(status.items()), columns=["key", "value"]))
