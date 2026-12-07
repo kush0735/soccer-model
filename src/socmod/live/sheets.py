@@ -289,6 +289,11 @@ class Book:
         w = self._ws["Settings"]
         col = w.col_values(1)
         rows = []
+        # clear status lines a run no longer writes (they would sit there looking current); retrain lines stay
+        sticky = {"PY: ML retrained", "PY: ML model", "PY: ML retrain failed"}
+        for i, lab in enumerate(col):
+            if lab.startswith("PY: ") and lab[4:] not in items and lab not in sticky and lab not in SETTINGS_LABELS:
+                rows.append({"range": f"B{i + 1}", "values": [[""]]})
         for k, v in items.items():
             lab = f"PY: {k}"
             if lab in col:
@@ -307,5 +312,6 @@ class Book:
         col = w.col_values(1)
         add = [[k, v[0], v[1]] for k, v in defaults.items() if k not in col]
         if add:
-            start = len(col) + 2
-            w.update([["Python model settings (read every run)", "", ""]] + add, f"A{start}", value_input_option="RAW")
+            head = [] if "Python model settings (read every run)" in col else [["Python model settings (read every run)", "", ""]]
+            start = len(col) + (2 if head else 1)
+            w.update(head + add, f"A{start}", value_input_option="RAW")

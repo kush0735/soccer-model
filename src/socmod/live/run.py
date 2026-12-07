@@ -85,6 +85,37 @@ def fixtures(S: Settings, hist: pd.DataFrame, now: pd.Timestamp, status: dict):
     return ev, known
 
 
+# ------------------------------------------------------------------ injuries (shared with the Apps Script model)
+def shared_injuries(book, known):
+    """Reads the Apps Script "Injuries" tab so both models use the same absences and the same effect sizes
+    (fair comparison, one injuries tab). None when the tab is missing or empty -> the Python feeds are used."""
+    try:
+        if "Injuries" not in book._ws:
+            return None
+        vals = book._ws["Injuries"].get_values()
+    except Exception as e:
+        log.warning("Injuries tab unreadable: %s", e)
+        return None
+    hi = next((i for i, r in enumerate(vals[:10]) if r and r[0] == "League" and "Own goals effect" in r), None)
+    if hi is None:
+        return None
+    hdr = vals[hi]; ix = {h: k for k, h in enumerate(hdr)}
+    code2fd = {l.code: l.fd for l in LEAGUES}
+    num = lambda x: float(str(x).replace("+", "")) if str(x).strip() not in ("", "-") else 0.0
+    rows = []
+    for r in vals[hi + 1:]:
+        if len(r) <= ix["Opponent goals effect"] or r[0] not in code2fd:
+            continue
+        lg = code2fd[r[0]]
+        try:
+            att, de = num(r[ix["Own goals effect"]]), num(r[ix["Opponent goals effect"]])
+        except ValueError:
+            continue
+        rows.append(dict(lg=lg, team=canon(r[ix["Team"]], known.get(lg)), player=r[ix["Player"]], pos=r[ix["Pos"]], status=r[ix["Status"]],
+                         chance=r[ix["Chance to play"]], news=r[ix["News"]], att=att, defn=de, source="Injuries tab"))
+    return pd.DataFrame(rows) if rows else None
+
+
 # ------------------------------------------------------------------ odds
 def odds_step(book, S: Settings, fx: pd.DataFrame, now: pd.Timestamp, status: dict, force=False) -> pd.DataFrame:
     store = book.read_table(tab("_Odds")) if book else _dry_read("odds")
@@ -403,7 +434,11 @@ def main(argv=None):
         fxp = M.project(hist, up[["lg", "home", "away", "kickoff"]], now, booster, meta)
         # injuries
         inj = pd.DataFrame()
-        if S.injury_on:
+        shared = shared_injuries(book, known) if (book and S.injury_on) else None
+        if shared is not None:
+            inj = shared
+            status["Injuries"] = f"shared Injuries tab (same list the Apps Script model uses): {int((inj.att.abs() > 0.004).sum() + (inj.defn > 0.004).sum())} counted absences"
+        elif S.injury_on:
             try:
                 fpl_df, note = INJ.fpl(known.get("E0", []))
                 inj = fpl_df; status["Injuries"] = note
@@ -469,7 +504,7 @@ def main(argv=None):
     _write_log(book, "_Picks Log", pick_log)
     _write_log(book, "_Value Log", val_log)
     # ---- tabs
-    tabs = R.build_tabs(rows_out, proj_log, pick_log, val_log, S, now_et(), meta, status, inj if len(up) and S.injury_on else pd.DataFrame())
+    tabs = R.build_tabs(rows_out, proj_log, pick_log, val_log, S, now_et(), meta, status, pd.DataFrame())
     if a.preview_layouts and rows_out:
         from . import insights as INS
         FS = [INS.game_facts(hist, g) for g in rows_out]
@@ -478,6 +513,14 @@ def main(argv=None):
     if book:
         for name, (painter, freeze, color) in tabs.items():
             book.paint(tab(name), painter, freeze, color)
+        try:
+            from . import compare as CMP
+            cp = CMP.comparison_tab(CMP.read_apps_log(book, "_Projections Log"), CMP.read_apps_log(book, "_Picks Log"), proj_log, pick_log, now_et(), now)
+            book.paint("Model Comparison", cp, 0, "#a855f7")
+            status["Model Comparison"] = "updated"
+        except Exception as e:
+            status["Model Comparison"] = f"failed: {str(e)[:120]}"
+            log.error(scrub(traceback.format_exc()))
         if rows_out:
             try:
                 from . import mi as MI

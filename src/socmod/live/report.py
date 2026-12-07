@@ -378,5 +378,4 @@ def build_tabs(rows, proj_log, pick_log, val_log, S, stamp, meta, status, inj):
         "Projections Results": (proj_results(proj_log, stamp), 0, "#0f766e"),
         "Picks Results": (picks_results(pick_log, stamp), 0, "#0f766e"),
         "Value Bets Results": (value_results(val_log, stamp), 0, "#0f766e"),
-        "Injuries": (injuries_tab(inj, stamp), 0, "#dc2626"),
     }
