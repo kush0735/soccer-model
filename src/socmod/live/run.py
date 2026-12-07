@@ -478,12 +478,26 @@ def main(argv=None):
     if book:
         for name, (painter, freeze, color) in tabs.items():
             book.paint(tab(name), painter, freeze, color)
+        if rows_out:
+            try:
+                from . import mi as MI
+                status["Match Insights"] = MI.publish(book, hist, rows_out, now, now_et())
+            except Exception as e:
+                status["Match Insights"] = f"failed: {str(e)[:120]}"
+                log.error(scrub(traceback.format_exc()))
         status["Unmatched team names"] = ", ".join(sorted(UNMATCHED)[:8]) or "none"
         status["Last run"] = f"{now_et()} · {len(up)} games · {time.time() - t0:.0f}s"
         book.set_outputs({k: scrub(v) for k, v in status.items()})
     else:
         for name, (painter, freeze, color) in tabs.items():
             _dry_write("tab_" + name.replace(" ", "_"), _grid(painter))
+        if rows_out:
+            from . import mi as MI
+            day = (now.tz_convert(None).normalize() - M.EPOCH).days
+            tpl, _ = MI.build_template()
+            lgs = {}
+            gs = [MI.game_slots(lgs.setdefault(g["f"].lg, MI.League(hist, g["f"].lg, day)), g, now_et()) for g in rows_out]
+            _dry_write("mi_data", MI.data_frame(tpl, gs))
         _dry_write("status", pd.DataFrame(list(status.items()), columns=["key", "value"]))
     log.info("done in %.0fs: %s", time.time() - t0, scrub(json.dumps(status, default=str))[:600])
 
