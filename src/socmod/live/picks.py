@@ -21,7 +21,7 @@ from .markets import BOOK_NAMES, dec_to_am
 
 AH_GRID = np.arange(-3.5, 3.51, 1.0)   # half lines only (-3.5 … +3.5): the user's books don't offer quarter / whole spreads
 HALF = lambda x: np.isfinite(x) and abs(abs(x) % 1 - 0.5) < 1e-9
-TOT_GRID = np.arange(0.5, 6.01, 0.25)
+TOT_GRID = np.arange(0.5, 6.51, 1.0)   # half lines only (0.5, 1.5, 2.5 …): the user's books don't offer quarter / whole totals
 
 
 def fmt_line(x):
@@ -110,6 +110,11 @@ def game_calls(row: pd.Series, mk: dict, S) -> dict:
         o.update(ah_line=L, ah_side=side, ah_p=s if side == "home" else 1 - s,
                  ah_call=f"{row.home if side == 'home' else row.away} {fmt_line(L if side == 'home' else -L)}")
     if np.isfinite(T):
+        # half line nearest the sharp main total that the market prices closest to 50/50 (2.75 -> 2.5 or 3.5)
+        refT = Mk if Mk is not None else Mm
+        def balT(h):
+            w_, l_ = over_wl(refT, np.array([h])); return abs(float(share(w_, l_)[0]) - 0.5)
+        T = min([h for h in TOT_GRID if abs(h - T) <= 0.75 + 1e-9] or [round(T - 0.5) + 0.5], key=balT)
         w, l = over_wl(Mm, np.array([T])); s = float(share(w, l)[0])
         side = "over" if s >= 0.5 else "under"
         o.update(tot_line=T, tot_side=side, tot_p=s if side == "over" else 1 - s,
@@ -136,7 +141,7 @@ def game_calls(row: pd.Series, mk: dict, S) -> dict:
             continue
         if mkt == "spreads" and ("ah_side" not in o or oc != o["ah_side"] or not HALF(pt)):
             continue
-        if mkt == "totals" and ("tot_side" not in o or oc != o["tot_side"]):
+        if mkt == "totals" and ("tot_side" not in o or oc != o["tot_side"] or not HALF(pt)):
             continue
         if price < min_dec:
             continue

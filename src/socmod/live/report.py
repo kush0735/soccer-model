@@ -37,11 +37,11 @@ def quick_board(rows, S, stamp, status):
     p = Painter(-1, 14)
     p.widths([200, 46, 118, 170, 104, 58, 66, 150, 62, 104, 62, 200, 54, 14])
     p.title("⚡ QUICK BOARD", f"Updated {stamp} · Winner tiers: STRONG ≥ {S.strong_win:.0%}, LEAN ≥ {S.lean_win:.0%} and {S.lean_gap:.0%} clear, otherwise No clear winner "
-                            f"(double chance shown) · Spread call = projection only (half line near Pinnacle's main line; at the opening line it hit ~51% in the backtest, so it is not a bet by itself) · Total call at Pinnacle's main line · Best bet = BET/LEAN at your books (score 0-10) · * = Pinnacle-only price")
+                            f"(double chance shown) · Spread call = projection only (half line near Pinnacle's main line; at the opening line it hit ~51% in the backtest, so it is not a bet by itself) · Total call at the half line (0.5, 1.5, 2.5 …) nearest Pinnacle's main line · Best bet = BET/LEAN at your books (score 0-10) · * = Pinnacle-only price")
     cols = [dict(h="GAME", key="game"), dict(h="LG", key="lg", align="CENTER"), dict(h="KICKOFF (ET)", key="ko"),
             dict(h="WINNER CALL", key="winner"), dict(h="CONFIDENCE", key="tier", align="CENTER"), dict(h="WIN %", key="winp", align="CENTER"),
             dict(h="PROJ SCORE", key="score", align="CENTER"), dict(h="SPREAD CALL (PROJECTION ONLY)", key="ah"), dict(h="COVER %", key="ahp", align="CENTER"),
-            dict(h="TOTAL (MAIN LINE)", key="tot"), dict(h="O/U %", key="totp", align="CENTER"), dict(h="BEST BET", key="best"),
+            dict(h="TOTAL (HALF LINE)", key="tot"), dict(h="O/U %", key="totp", align="CENTER"), dict(h="BEST BET", key="best"),
             dict(h="SCORE", key="sc", align="CENTER")]
     days = {}
     for g in rows:
@@ -207,7 +207,7 @@ def proj_results(log, stamp):
     op = log[log.status == "OPEN"]
     g["ok"] = num(g.winner_ok)
     p.title("🎯 MODEL REPORT CARD (Python)", f"Updated {stamp} · The winner call is judged by confidence tier: a 36/34/30 game is a NO CLEAR call and does not count as a miss. "
-                                            "Spread and total calls are at Pinnacle's main line (half wins count as right, pushes skipped).")
+                                            "Spread and total calls use half lines from 12/7 (older quarter lines: half wins count as right, pushes skipped).")
     tiers = {}
     for t in ("STRONG", "LEAN", "NO CLEAR WINNER"):
         x = g[g.tier == t]
