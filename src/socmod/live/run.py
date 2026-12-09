@@ -425,6 +425,11 @@ def main(argv=None):
         except Exception as e:
             status["ML retrain failed"] = str(e)[:120]
             log.error(scrub(traceback.format_exc()))
+    if meta and getattr(S, "rho_auto", False) and meta.get("rho") is not None:
+        S.rho = float(meta["rho"])
+        rp_ = meta["report"]
+        status["Draw tuning"] = (f"rho {S.rho:+.3f} fitted on {rp_.get('rho_games', 0)} holdout games · draws: actual {rp_.get('draw_actual', 0):.1%}, "
+                                 f"model {rp_.get('draw_pred_fit', 0):.1%} (was {rp_.get('draw_pred_default', 0):.1%} at -0.08)")
     if meta:
         rp = meta["report"]
         status["ML model"] = (f"trained {meta['trained'][:10]} · holdout deviance ML {rp['dev_ml']:.4f} vs market ratings "

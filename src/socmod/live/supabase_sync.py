@@ -146,7 +146,7 @@ APP_SETTINGS = {
     # shown read-only in Model lab
     "w_model": "Weight on model vs sharp market for bets", "strong_win": "STRONG winner at", "lean_win": "LEAN winner at",
     "lean_gap": "LEAN gap to next result", "bet_ev": "BET at EV of at least", "lean_ev": "LEAN at EV of at least",
-    "tt_min_ev": "Team totals min EV", "rho": "Dixon-Coles rho",
+    "tt_min_ev": "Team totals min EV", "rho": "Dixon-Coles rho ('auto' = fitted at each weekly retrain)",
 }
 
 
@@ -161,6 +161,9 @@ def apply_settings(S) -> str:
     used, seed = [], []
     for k, help_ in APP_SETTINGS.items():
         cur = getattr(S, k)
+        if k in have and str(have[k]).strip().lower() == "auto":
+            used.append(f"{k}=auto"); setattr(S, f"{k}_auto", True)
+            continue
         if k in have and have[k] not in (None, ""):
             v = have[k]
             try:

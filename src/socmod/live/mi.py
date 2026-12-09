@@ -399,6 +399,7 @@ class League:
         # strength (market ratings): net goals/game vs an average team on neutral ground
         self.mu = self.hfa = None
         self.att, self.de, self.net, self.srank = {}, {}, {}, {}
+        self.pnet, self.prank = {}, {}
         try:
             allteams = pd.Index(sorted(set(g.home) | set(g.away)))
             fit = M._fit_components(g, day, int(g.season.max()), allteams)
@@ -410,6 +411,11 @@ class League:
                     self.net[t] = float(np.exp(mu + hfa / 2 + att[i]) - np.exp(mu + hfa / 2 - de[i]))
                 rk = sorted([t for t in teams if t in self.net], key=lambda t: -self.net[t])
                 self.srank = {t: i + 1 for i, t in enumerate(rk)}
+            if fit is not None and fit[1] is not None:   # performance (xG) ratings: what the shots say, no market input
+                mu2, hfa2, att2, de2 = fit[1][:4]
+                self.pnet = {t: float(np.exp(mu2 + hfa2 / 2 + att2[i]) - np.exp(mu2 + hfa2 / 2 - de2[i])) for i, t in enumerate(allteams)}
+                rk2 = sorted([t for t in teams if t in self.pnet], key=lambda t: -self.pnet[t])
+                self.prank = {t: i + 1 for i, t in enumerate(rk2)}
         except Exception as e:  # ratings are a nice-to-have here
             log.warning("MI strength fit failed for %s: %s", lg, e)
         # ranks (1 = best) for matchup metrics
@@ -765,7 +771,8 @@ def publish(book, hist: pd.DataFrame, rows_out: list[dict], now: pd.Timestamp, s
         book.write_table(tab("_Tables"), pd.DataFrame(trows), hidden=True)
     LAST.clear()
     LAST["tables"] = [dict(lg=t["league"], team=t["team"], pos=t["pos"], p=t["p"], w=t["w"], d=t["d"], l=t["l"], gf=t["gf"], ga=t["ga"],
-                           gd=t["gd"], pts=t["pts"], strength_rank=leagues[next(k for k, v in BY_FD.items() if v.code == t["league"])].srank.get(t["team"]))
+                           gd=t["gd"], pts=t["pts"], strength_rank=leagues[next(k for k, v in BY_FD.items() if v.code == t["league"])].srank.get(t["team"]),
+                           perf_rank=leagues[next(k for k, v in BY_FD.items() if v.code == t["league"])].prank.get(t["team"]))
                       for t in trows]
     today = now.tz_convert(TZ).strftime("%Y-%m-%d")
     LAST["ratings"] = []
@@ -774,7 +781,8 @@ def publish(book, hist: pd.DataFrame, rows_out: list[dict], now: pd.Timestamp, s
             fin = lambda x: None if x is None or not np.isfinite(x) else round(float(x), 4)
             sk = {k: int(p) for (tt, k), p in L_.pct.items() if tt == t and p is not None and np.isfinite(p)}
             LAST["ratings"].append(dict(lg=BY_FD[lg].code, team=t, day=today, net=fin(L_.net.get(t)), att=fin(L_.att.get(t)),
-                                        **{"def": fin(L_.de.get(t))}, strength_rank=L_.srank.get(t), table_pos=L_.table[t]["rank"], skills=sk))
+                                        **{"def": fin(L_.de.get(t))}, strength_rank=L_.srank.get(t), table_pos=L_.table[t]["rank"], skills=sk,
+                                        perf_net=fin(L_.pnet.get(t)), perf_rank=L_.prank.get(t)))
     LAST["games"] = {}
     for g, (lab, S) in zip(ok_rows, games):
         f = g["f"]

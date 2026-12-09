@@ -299,6 +299,27 @@ def _feature_cols(tv: pd.DataFrame):
     return [c for c in tv.columns if c not in ("side", "y")]
 
 
+def fit_rho(lh, la, hg, ag, grid=np.round(np.arange(-0.25, 0.1001, 0.005), 3)) -> tuple[float, dict]:
+    """Maximum-likelihood Dixon-Coles rho for given expected goals and actual scores. The DC factor keeps each
+    game's probabilities summing to one, so only the low-score correction term depends on rho."""
+    lh, la, hg, ag = (np.asarray(v, float) for v in (lh, la, hg, ag))
+    def ll(r):
+        t = np.ones_like(lh)
+        t = np.where((hg == 0) & (ag == 0), 1 - lh * la * r, t)
+        t = np.where((hg == 0) & (ag == 1), 1 + lh * r, t)
+        t = np.where((hg == 1) & (ag == 0), 1 + la * r, t)
+        t = np.where((hg == 1) & (ag == 1), 1 - r, t)
+        return float(np.sum(np.log(np.clip(t, 1e-9, None))))
+    vals = [ll(r) for r in grid]
+    rho = float(grid[int(np.argmax(vals))])
+    from ..core import score_mat
+    def draw_p(r):
+        M = score_mat(lh, la, r); k = int(round(M.shape[1] ** 0.5))
+        return float(M[:, [i * k + i for i in range(k)]].sum(1).mean())
+    return rho, {"rho_fit": rho, "rho_games": int(len(lh)), "draw_actual": float(np.mean(hg == ag)),
+                 "draw_pred_fit": draw_p(rho), "draw_pred_default": draw_p(-0.08), "rho_ll_gain": vals[int(np.argmax(vals))] - ll(-0.08)}
+
+
 def train(hist: pd.DataFrame, out_dir: Path = ARTIFACTS) -> dict:
     import lightgbm as lgb
     d = training_table(hist).sort_values("date").reset_index(drop=True)
@@ -335,12 +356,21 @@ def train(hist: pd.DataFrame, out_dir: Path = ARTIFACTS) -> dict:
     rep["dev_market_close"] = dev(yy[ok], mk[ok])
     mo = np.r_[vd.open_lh.values, vd.open_la.values]; ok2 = np.isfinite(mo)
     rep["dev_market_open"] = dev(yy[ok2], mo[ok2])
+    # Dixon-Coles rho fitted on the holdout: how much to correct 0-0 / 1-0 / 0-1 / 1-1 given the model's own goals
+    mu_va = np.exp(b.predict(va[feats], num_iteration=best, raw_score=True) + base(va))
+    pv = pd.DataFrame({"mid": va.index, "side": va.side.values, "mu": mu_va, "y": va.y.values})
+    pv = pv.pivot_table(index="mid", columns="side", values=["mu", "y"], aggfunc="first").dropna()
+    if len(pv) >= 300:
+        rho, info = fit_rho(pv[("mu", "h")].values, pv[("mu", "a")].values, pv[("y", "h")].values, pv[("y", "a")].values)
+        rep.update(info)
+    else:
+        rho = None
     # final model on everything
     full = lgb.train(params, lgb.Dataset(tv[feats], tv.y, init_score=base(tv)), int(best * 1.1))
     out_dir.mkdir(parents=True, exist_ok=True)
     full.save_model(str(out_dir / "goals_lgb.txt"))
     imp = dict(zip(feats, full.feature_importance("gain").round(1).tolist()))
-    meta = {"trained": pd.Timestamp.utcnow().isoformat(), "features": feats, "report": rep,
+    meta = {"trained": pd.Timestamp.utcnow().isoformat(), "features": feats, "report": rep, "rho": rho,
             "importance": dict(sorted(imp.items(), key=lambda kv: -kv[1])[:25])}
     (out_dir / "goals_lgb.json").write_text(json.dumps(meta, indent=1))
     return meta
