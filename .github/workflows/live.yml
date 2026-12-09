@@ -1,8 +1,8 @@
 name: live model
 
 on:
-  schedule:
-    - cron: "*/20 * * * *"        # every 20 minutes (GitHub may start runs a few minutes late)
+  # Started every 20 minutes by Supabase (pg_cron -> workflow_dispatch) and retrained Sundays 1 PM ET:
+  # GitHub's own schedule skipped most runs. Settings are in the xG Supabase project (private.start_pipeline).
   workflow_dispatch:
     inputs:
       train:
