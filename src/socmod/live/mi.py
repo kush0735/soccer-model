@@ -19,6 +19,7 @@ from .sheets import Painter, hex_rgb, _a1
 
 log = logging.getLogger(__name__)
 VERSION = "mi-midnight-v1"
+LAST: dict = {}   # last run's games + tables, mirrored to Supabase by supabase_sync
 DATA_TAB = "_MI Data"
 MIRROR = 30            # colour-code column = content column + 30 (hidden)
 HELPER_C = 63          # BL: row of the chosen game / template version
@@ -732,13 +733,13 @@ def publish(book, hist: pd.DataFrame, rows_out: list[dict], now: pd.Timestamp, s
     day = (now.tz_convert(None).normalize() - M.EPOCH).days
     hist, n_new = with_recent_results(hist, ev)
     leagues = {}
-    games = []
+    games, ok_rows = [], []
     for g in rows_out:
         lg = g["f"].lg
         if lg not in leagues:
             leagues[lg] = League(hist, lg, day)
         try:
-            games.append(game_slots(leagues[lg], g, stamp))
+            games.append(game_slots(leagues[lg], g, stamp)); ok_rows.append(g)
         except Exception as e:
             log.warning("MI facts failed for %s vs %s: %s", g["f"].home, g["f"].away, e)
     nav = {}
@@ -755,6 +756,15 @@ def publish(book, hist: pd.DataFrame, rows_out: list[dict], now: pd.Timestamp, s
                               gf=int(round(s_["gf"] * s_["gp"])), ga=int(round(s_["ga"] * s_["gp"])), gd=v["gd"], pts=v["pts"]))
     if trows:
         book.write_table(tab("_Tables"), pd.DataFrame(trows), hidden=True)
+    LAST.clear()
+    LAST["tables"] = [dict(lg=t["league"], team=t["team"], pos=t["pos"], p=t["p"], w=t["w"], d=t["d"], l=t["l"], gf=t["gf"], ga=t["ga"],
+                           gd=t["gd"], pts=t["pts"], strength_rank=leagues[next(k for k, v in BY_FD.items() if v.code == t["league"])].srank.get(t["team"]))
+                      for t in trows]
+    LAST["games"] = {}
+    for g, (lab, S) in zip(ok_rows, games):
+        f = g["f"]
+        gid = f"{BY_FD[f.lg].code}|{pd.Timestamp(f.kickoff).tz_convert(TZ).strftime('%Y-%m-%d')}|{f.home}|{f.away}"
+        LAST["games"][gid] = dict(lg=BY_FD[f.lg].code, kickoff=pd.Timestamp(f.kickoff).isoformat(), label=lab, slots={k: list(v) for k, v in S.items()})
     tpl, pick_row = build_template(nav)
     df = data_frame(tpl, games)
     book.write_table(tab(DATA_TAB), df, hidden=True)

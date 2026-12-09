@@ -56,6 +56,8 @@ jobs:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
           SGO_API_KEY: ${{ secrets.SGO_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           SHEET_ID: ${{ vars.SHEET_ID }}
           TAB_PREFIX: ${{ vars.TAB_PREFIX }}
         run: |

@@ -1,0 +1,159 @@
+"""Mirror every run into Supabase (the xG web app's database).
+
+Writes with the service key (bypasses row-level security). Does nothing unless SUPABASE_URL and
+SUPABASE_SERVICE_KEY are set, so the Sheet pipeline keeps working on its own. Every write is an
+upsert on the table's primary key, so the full logs are re-sent each run and history fills itself in."""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+
+import numpy as np
+import pandas as pd
+import requests
+
+from .config import TZ
+
+log = logging.getLogger(__name__)
+URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+KEY = os.environ.get("SUPABASE_SERVICE_KEY", "")
+
+
+def enabled() -> bool:
+    return bool(URL and KEY)
+
+
+def _clean(v):
+    if v is None:
+        return None
+    if isinstance(v, (np.integer,)):
+        return int(v)
+    if isinstance(v, (np.floating, float)):
+        return None if not math.isfinite(float(v)) else float(v)
+    if isinstance(v, (pd.Timestamp,)):
+        return v.isoformat()
+    if isinstance(v, str) and v.strip() == "":
+        return None
+    return v
+
+
+def _upsert(table: str, rows: list[dict], on: str):
+    if not rows:
+        return 0
+    h = {"apikey": KEY, "Authorization": f"Bearer {KEY}", "Content-Type": "application/json",
+         "Prefer": "resolution=merge-duplicates,return=minimal"}
+    n = 0
+    for i in range(0, len(rows), 500):
+        chunk = [{k: _clean(v) for k, v in r.items()} for r in rows[i:i + 500]]
+        r = requests.post(f"{URL}/rest/v1/{table}?on_conflict={on}", headers=h, data=json.dumps(chunk, default=str), timeout=60)
+        if r.status_code >= 300:
+            raise RuntimeError(f"{table}: HTTP {r.status_code} {r.text[:200]}")
+        n += len(chunk)
+    return n
+
+
+def _et_ts(s):
+    """'2026-12-06 13:11' (ET) -> ISO timestamp with offset."""
+    try:
+        return pd.Timestamp(s).tz_localize(TZ).isoformat()
+    except Exception:
+        return None
+
+
+def _num(x):
+    try:
+        f = float(x)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _int(x):
+    f = _num(x)
+    return None if f is None else int(round(f))
+
+
+PROJ_MAP = {"pH": "ph", "pD": "pd", "pA": "pa", "mk_pH": "mk_ph", "mk_pD": "mk_pd", "mk_pA": "mk_pa"}
+PROJ_NUM = {"model_lh", "model_la", "ph", "pd", "pa", "win_p", "ah_line", "ah_p", "tot_line", "tot_p", "fair_ah", "fair_tot",
+            "mk_ph", "mk_pd", "mk_pa", "mk_lh", "mk_la", "winner_ok", "model_ll", "market_ll"}
+PROJ_INT = {"win_idx", "hg", "ag"}
+
+
+def _proj_rows(df: pd.DataFrame) -> list[dict]:
+    out = []
+    for r in df.to_dict("records"):
+        o = {}
+        for k, v in r.items():
+            c = PROJ_MAP.get(k, k)
+            if c == "kickoff_iso":
+                o["kickoff"] = v; continue
+            if c == "logged_at":
+                o[c] = _et_ts(v); continue
+            o[c] = _num(v) if c in PROJ_NUM else _int(v) if c in PROJ_INT else (None if v in ("", None) else str(v))
+        if o.get("game_id") and o.get("kickoff"):
+            o.setdefault("status", "OPEN")
+            out.append(o)
+    return out
+
+
+PICK_NUM = {"point", "price", "p_model", "p_blend", "p_market", "ev", "score", "units", "p_close", "clv"}
+
+
+def _pick_rows(df: pd.DataFrame) -> list[dict]:
+    out = []
+    for r in df.to_dict("records"):
+        o = {}
+        for k, v in r.items():
+            if k == "kickoff_iso":
+                o["kickoff"] = v; continue
+            if k == "logged_at":
+                o[k] = _et_ts(v); continue
+            o[k] = _num(v) if k in PICK_NUM else _int(v) if k in ("hg", "ag") else (None if v in ("", None) else str(v))
+        o["key"] = f"{o.get('game_id')}|{o.get('market')}|{o.get('outcome')}|{o.get('point')}"
+        if o.get("game_id"):
+            out.append(o)
+    return out
+
+
+VAL_NUM = {"line", "p", "actual", "ev"}
+
+
+def _val_rows(df: pd.DataFrame) -> list[dict]:
+    out = []
+    for r in df.to_dict("records"):
+        o = {}
+        for k, v in r.items():
+            if k == "kickoff_iso":
+                o["kickoff"] = v; continue
+            if k == "logged_at":
+                o[k] = _et_ts(v); continue
+            o[k] = _num(v) if k in VAL_NUM else (None if v in ("", None) else str(v))
+        if o.get("key") and o.get("game_id"):
+            out.append(o)
+    return out
+
+
+def sync(proj_log, pick_log, val_log, status: dict, n_games: int, seconds: float, mi_last: dict | None) -> str:
+    """Returns a status line for the Settings tab."""
+    if not enabled():
+        return "not set up (add SUPABASE_URL and SUPABASE_SERVICE_KEY secrets)"
+    pr = _proj_rows(proj_log)
+    ids = {p["game_id"] for p in pr}
+    pk = [p for p in _pick_rows(pick_log) if p["game_id"] in ids]
+    vb = [v for v in _val_rows(val_log) if v["game_id"] in ids]
+    n = {"projections": _upsert("projections", pr, "game_id"),
+         "picks": _upsert("picks", pk, "key"),
+         "value_bets": _upsert("value_bets", vb, "key")}
+    if mi_last:
+        ins = [dict(game_id=gid, lg=meta["lg"], kickoff=meta["kickoff"], label=meta["label"], data=meta["slots"],
+                    updated_at=pd.Timestamp.now(tz="UTC").isoformat()) for gid, meta in mi_last.get("games", {}).items()]
+        n["insights"] = _upsert("insights", ins, "game_id")
+        n["league_tables"] = _upsert("league_tables", [dict(t, updated_at=pd.Timestamp.now(tz="UTC").isoformat())
+                                                       for t in mi_last.get("tables", [])], "lg,team")
+    _upsert("runs", [dict(started_at=(pd.Timestamp.now(tz="UTC") - pd.Timedelta(seconds=seconds)).isoformat(),
+                          finished_at=pd.Timestamp.now(tz="UTC").isoformat(), status="ok",
+                          trigger=os.environ.get("GITHUB_EVENT_NAME", "manual"), n_games=n_games, seconds=round(seconds, 1),
+                          messages={k: str(v)[:500] for k, v in status.items()})], "id")
+    return " · ".join(f"{k} {v}" for k, v in n.items())

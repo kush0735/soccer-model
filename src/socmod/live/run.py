@@ -529,6 +529,13 @@ def main(argv=None):
                 status["Match Insights"] = f"failed: {str(e)[:120]}"
                 log.error(scrub(traceback.format_exc()))
         status["Unmatched team names"] = ", ".join(sorted(UNMATCHED)[:8]) or "none"
+        try:
+            from . import supabase_sync as SB
+            from . import mi as MI_
+            status["Supabase"] = SB.sync(proj_log, pick_log, val_log, status, len(up), time.time() - t0, MI_.LAST)
+        except Exception as e:
+            status["Supabase"] = f"failed: {str(e)[:160]}"
+            log.error(scrub(traceback.format_exc()))
         status["Last run"] = f"{now_et()} · {len(up)} games · {time.time() - t0:.0f}s"
         book.set_outputs({k: scrub(v) for k, v in status.items()})
     else:
