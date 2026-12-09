@@ -407,6 +407,11 @@ def main(argv=None):
         S = book.settings()
     else:
         S = Settings()
+    try:   # leagues, books and the odds key are edited in the xG app (Settings page)
+        from . import supabase_sync as SB0
+        status["App settings"] = SB0.apply_settings(S)
+    except Exception as e:
+        status["App settings"] = f"failed: {str(e)[:120]}"
     # ---- model (weekly retrain)
     booster, meta = M.load_ml()
     age_days = (now - pd.Timestamp(meta["trained"])).days if meta else 999

@@ -137,6 +137,48 @@ def _val_rows(df: pd.DataFrame) -> list[dict]:
     return out
 
 
+# Settings the web app owns. Seeded from the Sheet's current values the first time; after that the app's value wins.
+APP_SETTINGS = {
+    "leagues_on": "Leagues the model runs (codes)",
+    "my_books": "Books you can bet (lowercase keys, comma separated)",
+    "sgo_key": "SportsGameOdds API key (secret)",
+    "days_ahead": "Days ahead to load",
+    # shown read-only in Model lab
+    "w_model": "Weight on model vs sharp market for bets", "strong_win": "STRONG winner at", "lean_win": "LEAN winner at",
+    "lean_gap": "LEAN gap to next result", "bet_ev": "BET at EV of at least", "lean_ev": "LEAN at EV of at least",
+    "tt_min_ev": "Team totals min EV", "rho": "Dixon-Coles rho",
+}
+
+
+def apply_settings(S) -> str:
+    """Overlay the app's settings on S (in place) and seed any that the app does not have yet."""
+    if not enabled():
+        return "off"
+    r = requests.get(f"{URL}/rest/v1/settings", headers=_headers(), params={"select": "key,value"}, timeout=30)
+    if r.status_code >= 300:
+        raise RuntimeError(f"settings: HTTP {r.status_code} {r.text[:160]}")
+    have = {o["key"]: o["value"] for o in r.json()}
+    used, seed = [], []
+    for k, help_ in APP_SETTINGS.items():
+        cur = getattr(S, k)
+        if k in have and have[k] not in (None, ""):
+            v = have[k]
+            try:
+                v = type(cur)(float(v)) if isinstance(cur, (int, float)) and not isinstance(cur, bool) else v
+                if isinstance(cur, int) and not isinstance(cur, bool):
+                    v = int(v)
+            except (TypeError, ValueError):
+                continue
+            if v != cur:
+                setattr(S, k, v); used.append(k)
+        elif k not in have:
+            seed.append(dict(key=k, value=None if cur in ("", None) else str(cur), help=help_,
+                             updated_at=pd.Timestamp.now(tz="UTC").isoformat()))
+    if seed:
+        _upsert("settings", seed, "key")
+    return f"app settings: {', '.join(k for k in used if k != 'sgo_key') + (' + odds key' if 'sgo_key' in used else '') or 'same as Sheet'}" + (f" · seeded {len(seed)}" if seed else "")
+
+
 def _headers(extra: dict | None = None) -> dict:
     h = {"apikey": KEY, "Content-Type": "application/json"}
     if not KEY.startswith("sb_"):
