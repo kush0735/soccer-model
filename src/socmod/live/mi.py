@@ -742,6 +742,13 @@ def publish(book, hist: pd.DataFrame, rows_out: list[dict], now: pd.Timestamp, s
             games.append(game_slots(leagues[lg], g, stamp)); ok_rows.append(g)
         except Exception as e:
             log.warning("MI facts failed for %s vs %s: %s", g["f"].home, g["f"].away, e)
+    # every league gets a table and team ratings in the app, even with no game on the board this week
+    for lg in sorted(set(hist.lg)):
+        if lg in BY_FD and lg not in leagues:
+            try:
+                leagues[lg] = League(hist, lg, day)
+            except Exception as e:
+                log.warning("MI league %s failed: %s", lg, e)
     nav = {}
     for nm in ("Quick Board", "Projections", "Picks", "Results"):
         for cand in (tab(nm), tab(nm + " Results"), tab("Projection Results") if nm == "Results" else None):
@@ -760,6 +767,14 @@ def publish(book, hist: pd.DataFrame, rows_out: list[dict], now: pd.Timestamp, s
     LAST["tables"] = [dict(lg=t["league"], team=t["team"], pos=t["pos"], p=t["p"], w=t["w"], d=t["d"], l=t["l"], gf=t["gf"], ga=t["ga"],
                            gd=t["gd"], pts=t["pts"], strength_rank=leagues[next(k for k, v in BY_FD.items() if v.code == t["league"])].srank.get(t["team"]))
                       for t in trows]
+    today = now.tz_convert(TZ).strftime("%Y-%m-%d")
+    LAST["ratings"] = []
+    for lg, L_ in leagues.items():
+        for t in L_.table:
+            fin = lambda x: None if x is None or not np.isfinite(x) else round(float(x), 4)
+            sk = {k: int(p) for (tt, k), p in L_.pct.items() if tt == t and p is not None and np.isfinite(p)}
+            LAST["ratings"].append(dict(lg=BY_FD[lg].code, team=t, day=today, net=fin(L_.net.get(t)), att=fin(L_.att.get(t)),
+                                        **{"def": fin(L_.de.get(t))}, strength_rank=L_.srank.get(t), table_pos=L_.table[t]["rank"], skills=sk))
     LAST["games"] = {}
     for g, (lab, S) in zip(ok_rows, games):
         f = g["f"]

@@ -240,6 +240,7 @@ def sync(proj_log, pick_log, val_log, status: dict, n_games: int, seconds: float
         n["insights"] = _upsert("insights", ins, "game_id")
         n["league_tables"] = _upsert("league_tables", [dict(t, updated_at=pd.Timestamp.now(tz="UTC").isoformat())
                                                        for t in mi_last.get("tables", [])], "lg,team")
+        n["team_ratings"] = _upsert("team_ratings", mi_last.get("ratings", []), "lg,team,day")
     _upsert("runs", [dict(started_at=(pd.Timestamp.now(tz="UTC") - pd.Timedelta(seconds=seconds)).isoformat(),
                           finished_at=pd.Timestamp.now(tz="UTC").isoformat(), status="ok",
                           trigger=os.environ.get("GITHUB_EVENT_NAME", "manual"), n_games=n_games, seconds=round(seconds, 1),
