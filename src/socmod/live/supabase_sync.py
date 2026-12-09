@@ -42,8 +42,9 @@ def _clean(v):
 def _upsert(table: str, rows: list[dict], on: str):
     if not rows:
         return 0
-    h = {"apikey": KEY, "Authorization": f"Bearer {KEY}", "Content-Type": "application/json",
-         "Prefer": "resolution=merge-duplicates,return=minimal"}
+    h = {"apikey": KEY, "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates,return=minimal"}
+    if not KEY.startswith("sb_"):          # legacy service_role JWT also goes in Authorization; new sb_secret_ keys only in apikey
+        h["Authorization"] = f"Bearer {KEY}"
     n = 0
     for i in range(0, len(rows), 500):
         chunk = [{k: _clean(v) for k, v in r.items()} for r in rows[i:i + 500]]
