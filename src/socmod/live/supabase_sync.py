@@ -76,9 +76,10 @@ def _int(x):
     return None if f is None else int(round(f))
 
 
-PROJ_MAP = {"pH": "ph", "pD": "pd", "pA": "pa", "mk_pH": "mk_ph", "mk_pD": "mk_pd", "mk_pA": "mk_pa"}
+PROJ_MAP = {"pH": "ph", "pD": "pd", "pA": "pa", "mk_pH": "mk_ph", "mk_pD": "mk_pd", "mk_pA": "mk_pa",
+            "cl_pH": "cl_ph", "cl_pD": "cl_pd", "cl_pA": "cl_pa"}
 PROJ_NUM = {"model_lh", "model_la", "ph", "pd", "pa", "win_p", "ah_line", "ah_p", "tot_line", "tot_p", "fair_ah", "fair_tot",
-            "mk_ph", "mk_pd", "mk_pa", "mk_lh", "mk_la", "winner_ok", "model_ll", "market_ll"}
+            "mk_ph", "mk_pd", "mk_pa", "mk_lh", "mk_la", "winner_ok", "model_ll", "market_ll", "cl_ph", "cl_pd", "cl_pa", "cl_lh", "cl_la"}
 PROJ_INT = {"win_idx", "hg", "ag"}
 
 
@@ -136,17 +137,61 @@ def _val_rows(df: pd.DataFrame) -> list[dict]:
     return out
 
 
-def sync(proj_log, pick_log, val_log, status: dict, n_games: int, seconds: float, mi_last: dict | None) -> str:
+def _headers(extra: dict | None = None) -> dict:
+    h = {"apikey": KEY, "Content-Type": "application/json"}
+    if not KEY.startswith("sb_"):
+        h["Authorization"] = f"Bearer {KEY}"
+    return {**h, **(extra or {})}
+
+
+def _odds_moves(rows: list[dict]) -> int:
+    """Insert only prices that changed since the last stored row for the same game/book/market/outcome/line."""
+    if not rows:
+        return 0
+    ids = sorted({r["game_id"] for r in rows})
+    last = {}
+    for i in range(0, len(ids), 40):
+        q = ",".join('"' + g.replace('"', '') + '"' for g in ids[i:i + 40])
+        r = requests.get(f"{URL}/rest/v1/odds", headers=_headers(), timeout=60,
+                         params={"select": "game_id,book,market,outcome,point,price,pulled_at", "game_id": f"in.({q})", "order": "pulled_at.asc", "limit": "50000"})
+        if r.status_code >= 300:
+            raise RuntimeError(f"odds read: HTTP {r.status_code} {r.text[:160]}")
+        for o in r.json():
+            last[(o["game_id"], o["book"], o["market"], o["outcome"], _num(o["point"]))] = float(o["price"])
+    new = [r for r in rows if abs(last.get((r["game_id"], r["book"], r["market"], r["outcome"], _num(r["point"])), -1) - r["price"]) > 1e-9]
+    for i in range(0, len(new), 500):
+        chunk = [{k: _clean(v) for k, v in r.items()} for r in new[i:i + 500]]
+        r = requests.post(f"{URL}/rest/v1/odds", headers=_headers({"Prefer": "return=minimal"}), data=json.dumps(chunk, default=str), timeout=60)
+        if r.status_code >= 300:
+            raise RuntimeError(f"odds: HTTP {r.status_code} {r.text[:200]}")
+    return len(new)
+
+
+def sync(proj_log, pick_log, val_log, status: dict, n_games: int, seconds: float, mi_last: dict | None,
+         odds_hist: list[dict] | None = None, rho: float | None = None) -> str:
     """Returns a status line for the Settings tab."""
     if not enabled():
         return "not set up (add SUPABASE_URL and SUPABASE_SERVICE_KEY secrets)"
     pr = _proj_rows(proj_log)
+    if rho is not None:   # Dixon-Coles score grid (same matrix the model prices with), 0-6 goals each side
+        from ..core import score_mat
+        for p in pr:
+            if p.get("model_lh") and p.get("model_la"):
+                Mx = score_mat([p["model_lh"]], [p["model_la"]], rho)[0]
+                k = int(round(len(Mx) ** 0.5))
+                p["score_grid"] = [[round(float(Mx[h * k + a]), 5) for a in range(min(k, 7))] for h in range(min(k, 7))]
+            else:
+                p["score_grid"] = None
     ids = {p["game_id"] for p in pr}
     pk = [p for p in _pick_rows(pick_log) if p["game_id"] in ids]
     vb = [v for v in _val_rows(val_log) if v["game_id"] in ids]
     n = {"projections": _upsert("projections", pr, "game_id"),
          "picks": _upsert("picks", pk, "key"),
          "value_bets": _upsert("value_bets", vb, "key")}
+    try:
+        n["odds moves"] = _odds_moves(odds_hist or [])
+    except Exception as e:   # price history is nice-to-have; never block the rest of the sync
+        n["odds"] = f"failed {str(e)[:80]}"
     if mi_last:
         ins = [dict(game_id=gid, lg=meta["lg"], kickoff=meta["kickoff"], label=meta["label"], data=meta["slots"],
                     updated_at=pd.Timestamp.now(tz="UTC").isoformat()) for gid, meta in mi_last.get("games", {}).items()]

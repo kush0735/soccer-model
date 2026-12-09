@@ -37,7 +37,8 @@ log = logging.getLogger("socmod.live")
 PROJ_HDR = ["game_id", "lg", "kickoff_et", "kickoff_iso", "home", "away", "model_lh", "model_la", "pH", "pD", "pA", "tier",
             "winner_call", "winner_short", "win_idx", "win_p", "score", "ah_line", "ah_side", "ah_p", "ah_call", "tot_line", "tot_side",
             "tot_p", "tot_call", "fair_ah", "fair_tot", "mk_pH", "mk_pD", "mk_pA", "mk_lh", "mk_la", "sharp", "model_src",
-            "logged_at", "status", "hg", "ag", "result", "winner_ok", "ah_result", "tot_result", "model_ll", "market_ll"]
+            "logged_at", "status", "hg", "ag", "result", "winner_ok", "ah_result", "tot_result", "model_ll", "market_ll",
+            "cl_pH", "cl_pD", "cl_pA", "cl_lh", "cl_la"]
 PICK_HDR = ["logged_at", "game_id", "lg", "kickoff_et", "kickoff_iso", "home", "away", "market", "outcome", "point", "pick", "book",
             "am", "price", "p_model", "p_blend", "p_market", "ev", "score", "label", "status", "hg", "ag", "result", "units", "p_close", "clv"]
 VAL_HDR = ["logged_at", "key", "game_id", "lg", "kickoff_et", "kickoff_iso", "home", "away", "market", "pick", "subj", "stat", "side",
@@ -66,8 +67,10 @@ def load_history(S: Settings, status: dict, train=False) -> pd.DataFrame:
     us, uprobs = understat.fetch(LEAGUES, starts)
     m = understat.merge(m, us)
     share_us = float((m[m.season >= starts[-1]].xg_src == 1).mean()) if len(m) else 0
+    coef = "; ".join(f"{k} {a:.2f}/{b:.3f}" for k, (a, b) in sorted(understat.SHOT_COEF.items()))
     status["xG source"] = (f"Understat ({share_us:.0%} of this season's games)" if share_us > 0.5
-                           else f"shot-based xG (Understat: {uprobs[0] if uprobs else 'no match'})")
+                           else f"fitted shot xG per league (xG per shot on target / other shot: {coef}) · "
+                                f"Understat: {uprobs[0] if uprobs else 'no match'}")
     return M.prepare(m, S.rho)
 
 
@@ -487,6 +490,18 @@ def main(argv=None):
                        "subj": v["subj"], "stat": v["stat"], "side": v["side"], "line": v["line"], "p": round(v["p"], 4), "fair": v["fair"],
                        "proj": v["proj"], "book": v["book"], "book_am": v["book_am"], "status": "OPEN"})
     proj_log = upsert(proj_log, pr, "game_id", now, PROJ_HDR)
+    # for the web app: price history rows (sharp book + your books)
+    my_books = {b.strip() for b in S.my_books.split(",") if b.strip()} | {"pinnacle"}
+    odds_hist = []
+    for g in rows_out:
+        f = g["f"]
+        if g["i"] in om:
+            o = om[g["i"]]
+            o = o[o.market.isin(["h2h", "spreads", "totals"]) & o.book.isin(my_books)]
+            for r in o.itertuples():
+                odds_hist.append(dict(game_id=f.game_id, event_id=r.event_id, lg=BY_FD[f.lg].code, kickoff=f.kickoff.isoformat(), book=r.book,
+                                      market=r.market, outcome=r.outcome, point=None if pd.isna(r.point) else float(r.point),
+                                      price=float(r.price), pulled_at=pd.Timestamp(r.pulled_at).isoformat()))
     # picks: log once per game and bet slot (side / total); later runs update the price until kickoff
     if len(pick_log):
         pick_log["_key"] = pick_log.game_id + "|" + np.where(pick_log.market.isin(["ML", "Spread"]), "side", "total")
@@ -498,6 +513,7 @@ def main(argv=None):
     get = finals_lookup(hist, ev if len(ev) else pd.DataFrame(columns=["completed"]))
     n_graded = grade(proj_log, pick_log, val_log, get, now, S.rho)
     _clv(pick_log, store, known, S.rho, now)
+    _close_proj(proj_log, store, known, S.rho, now)
     status["Graded this run"] = n_graded
     pick_log = pick_log.drop(columns=["_key"])
     _write_log(book, "_Projections Log", proj_log)
@@ -532,7 +548,8 @@ def main(argv=None):
         try:
             from . import supabase_sync as SB
             from . import mi as MI_
-            status["Supabase"] = SB.sync(proj_log, pick_log, val_log, status, len(up), time.time() - t0, MI_.LAST)
+            status["Supabase"] = SB.sync(proj_log, pick_log, val_log, status, len(up), time.time() - t0, MI_.LAST,
+                                         odds_hist=odds_hist, rho=S.rho)
         except Exception as e:
             status["Supabase"] = f"failed: {str(e)[:160]}"
             log.error(scrub(traceback.format_exc()))
@@ -591,6 +608,38 @@ def _clv(pick_log, store, known, rho, now):
         w, l = (float(np.ravel(x)[0]) for x in wl)
         pick_log.at[i, "p_close"] = round(float(share(np.array([w]), np.array([l]))[0]), 4)
         pick_log.at[i, "clv"] = round(w * (price - 1) - l, 4)
+
+
+def _close_proj(proj_log, store, known, rho, now):
+    """Closing sharp market (last price before kickoff) for every projection, set once the game starts.
+    Lets the app show whether the market moved toward the model's call after it was logged."""
+    if not len(proj_log) or not len(store):
+        return
+    lat_all = store[store.kind == "latest"]
+    for i, r in proj_log.iterrows():
+        if r.get("cl_pH") not in ("", None) or r.get("kickoff_iso") in ("", None):
+            continue
+        ko = pd.Timestamp(r["kickoff_iso"])
+        if now < ko:
+            continue
+        lgs = [l for l in LEAGUES if l.code == r["lg"]]
+        if not lgs:
+            continue
+        lg = lgs[0].fd
+        lat = lat_all[lat_all.lg == lg]
+        if not len(lat):
+            continue
+        h = [canon(n, known.get(lg)) for n in lat.home_src]; a = [canon(n, known.get(lg)) for n in lat.away_src]
+        sel = lat[(np.array(h) == r["home"]) & (np.array(a) == r["away"]) & ((lat.kickoff - ko).abs() < pd.Timedelta(hours=30))]
+        sel = sel[sel.pulled_at <= ko]
+        if not len(sel):
+            continue
+        mk = summarize(sel, rho, [])
+        if not np.isfinite(mk.get("pH", np.nan)):
+            continue
+        for k, c in (("pH", "cl_pH"), ("pD", "cl_pD"), ("pA", "cl_pA"), ("mk_lh", "cl_lh"), ("mk_la", "cl_la")):
+            v = mk.get(k, np.nan)
+            proj_log.at[i, c] = round(float(v), 4) if np.isfinite(v) else ""
 
 
 if __name__ == "__main__":
