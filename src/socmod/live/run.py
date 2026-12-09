@@ -69,7 +69,7 @@ def load_history(S: Settings, status: dict, train=False) -> pd.DataFrame:
     share_us = float((m[m.season >= starts[-1]].xg_src == 1).mean()) if len(m) else 0
     coef = "; ".join(f"{k} {a:.2f}/{b:.3f}" for k, (a, b) in sorted(understat.SHOT_COEF.items()))
     status["xG source"] = (f"Understat ({share_us:.0%} of this season's games)" if share_us > 0.5
-                           else f"fitted shot xG per league (xG per shot on target / other shot: {coef}) · "
+                           else f"shot-based xG ({coef.split(';')[0].split(' ', 1)[-1] if coef else '0.30/0.035'} per shot on target / other shot) · "
                                 f"Understat: {uprobs[0] if uprobs else 'no match'}")
     return M.prepare(m, S.rho)
 

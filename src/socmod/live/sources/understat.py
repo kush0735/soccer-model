@@ -112,7 +112,9 @@ def _fit_shot_coef(m: pd.DataFrame, target_h: pd.Series | None = None, target_a:
 def merge(m: pd.DataFrame, us: pd.DataFrame) -> pd.DataFrame:
     """Adds xgh / xga (Understat when matched, else fitted shot-based xG) and xg_src (1 = Understat)."""
     m = m.copy()
-    coef = _fit_shot_coef(m)
+    # Without Understat, keep the standard shot weights: fitting them to goals (tested 12/9) drops off-target
+    # shots to zero and made the ML holdout slightly worse vs the market. They are refitted to real xG below.
+    coef = {lg: (0.30, 0.035) for lg in m.lg.unique()}
     SHOT_COEF.clear(); SHOT_COEF.update(coef)
     a_sot = m.lg.map(lambda l: coef.get(l, (0.30, 0.035))[0]).astype(float)
     a_off = m.lg.map(lambda l: coef.get(l, (0.30, 0.035))[1]).astype(float)
