@@ -26,6 +26,13 @@ BACKFILL_FROM = dt.date(2022, 7, 1)
 F_GAMES, F_DAYS = CACHE / "espn_other_games.parquet", CACHE / "espn_other_days.parquet"
 
 
+COMP_NAME = {"uefa.champions": "Champions League", "uefa.europa": "Europa League", "uefa.europa.conf": "Conference League",
+             "eng.fa": "FA Cup", "eng.league_cup": "League Cup", "esp.copa_del_rey": "Copa del Rey", "ger.dfb_pokal": "DFB-Pokal",
+             "ita.coppa_italia": "Coppa Italia", "fra.coupe_de_france": "Coupe de France", "uefa.super_cup": "UEFA Super Cup",
+             "esp.super_cup": "Supercopa", "ita.super_cup": "Supercoppa", "fra.super_cup": "Trophée des Champions",
+             "ger.super_cup": "DFL-Supercup", "eng.charity": "Community Shield", "fifa.cwc": "Club World Cup"}
+
+
 def _days_needed(today: dt.date):
     """Back-fill: Tue/Wed/Thu (when cup and European games are played) outside June; plus every recent day."""
     out, d = [], BACKFILL_FROM
@@ -106,8 +113,8 @@ def load(known: dict, max_new: int = 450, today: dt.date | None = None) -> tuple
         if len(hits) == 1:
             look[src] = hits[0]
     N.UNMATCHED.clear(); N.UNMATCHED.update(saved)
-    rows = [(look[s][0], look[s][1], d) for s, d in zip(games.src, games.date) if s in look]
-    out = pd.DataFrame(rows, columns=["lg", "team", "date"]).drop_duplicates()
+    rows = [(look[s][0], look[s][1], d, c) for s, d, c in zip(games.src, games.date, games.comp) if s in look]
+    out = pd.DataFrame(rows, columns=["lg", "team", "date", "comp"]).drop_duplicates(["lg", "team", "date"])
     hist_days = len({(c, d) for c, d in zip(done.comp, done.day)}) if len(done) else 0
     need = len(_days_needed(today)) * len(COMPS)
     msg = (f"{len(out)} cup/European games for our teams · history {min(100, round(100 * hist_days / max(1, need)))}% loaded"

@@ -213,7 +213,7 @@ def _odds_moves(rows: list[dict]) -> int:
 
 
 def sync(proj_log, pick_log, val_log, status: dict, n_games: int, seconds: float, mi_last: dict | None,
-         odds_hist: list[dict] | None = None, rho: float | None = None) -> str:
+         odds_hist: list[dict] | None = None, rho: float | None = None, reads: list[dict] | None = None) -> str:
     """Returns a status line for the Settings tab."""
     if not enabled():
         return "not set up (add SUPABASE_URL and SUPABASE_SERVICE_KEY secrets)"
@@ -233,6 +233,8 @@ def sync(proj_log, pick_log, val_log, status: dict, n_games: int, seconds: float
     n = {"projections": _upsert("projections", pr, "game_id"),
          "picks": _upsert("picks", pk, "key"),
          "value_bets": _upsert("value_bets", vb, "key")}
+    if reads:
+        n["match_reads"] = _upsert("match_reads", reads, "game_id")
     try:
         n["odds moves"] = _odds_moves(odds_hist or [])
     except Exception as e:   # price history is nice-to-have; never block the rest of the sync

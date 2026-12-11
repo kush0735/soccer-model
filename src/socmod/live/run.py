@@ -566,8 +566,10 @@ def main(argv=None):
         try:
             from . import supabase_sync as SB
             from . import mi as MI_
+            reads = _match_reads(proj_log, MI_.LAST, rows_out)
+            status["Match Read"] = f"{len(reads)} games"
             status["Supabase"] = SB.sync(proj_log, pick_log, val_log, status, len(up), time.time() - t0, MI_.LAST,
-                                         odds_hist=odds_hist, rho=S.rho)
+                                         odds_hist=odds_hist, rho=S.rho, reads=reads)
         except Exception as e:
             status["Supabase"] = f"failed: {str(e)[:160]}"
             log.error(scrub(traceback.format_exc()))
@@ -626,6 +628,34 @@ def _clv(pick_log, store, known, rho, now):
         w, l = (float(np.ravel(x)[0]) for x in wl)
         pick_log.at[i, "p_close"] = round(float(share(np.array([w]), np.array([l]))[0]), 4)
         pick_log.at[i, "clv"] = round(w * (price - 1) - l, 4)
+
+
+def _match_reads(proj_log, mi_last, rows_out) -> list[dict]:
+    """Written read for every game on the board (commentary from the model's own numbers)."""
+    from . import read as RD
+    games = (mi_last or {}).get("games", {})
+    pl = proj_log.set_index("game_id") if len(proj_log) else None
+    out = []
+    for g in rows_out:
+        f = g["f"]
+        gid = f.game_id
+        if gid not in games or pl is None or gid not in pl.index:
+            continue
+        r = pl.loc[gid]
+        num = lambda c: pd.to_numeric(r.get(c), errors="coerce")
+        p = dict(home=f.home, away=f.away, ph=num("pH"), pd=num("pD"), pa=num("pA"), mk_ph=num("mk_pH"), mk_pd=num("mk_pD"), mk_pa=num("mk_pA"),
+                 model_lh=num("model_lh"), model_la=num("model_la"), score=str(r.get("score", "")), tier=str(r.get("tier", "")),
+                 winner_call=str(r.get("winner_call", "")))
+        ko = pd.Timestamp(f.kickoff)
+        code = BY_FD[f.lg].code
+        try:
+            sh = RD.schedule(M.LAST_TEAM_DATES, M.OTHER_GAMES, f.lg, code, f.home, ko)
+            sa = RD.schedule(M.LAST_TEAM_DATES, M.OTHER_GAMES, f.lg, code, f.away, ko)
+            rd = RD.build(p, games[gid]["slots"], sh, sa)
+            out.append(dict(game_id=gid, lg=code, kickoff=ko.isoformat(), read=rd, updated_at=pd.Timestamp.utcnow().isoformat()))
+        except Exception as e:
+            log.warning("match read %s: %s", gid, e)
+    return out
 
 
 def _close_proj(proj_log, store, known, rho, now):

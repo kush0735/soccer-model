@@ -216,6 +216,7 @@ def _team_rows(hist: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([H, A]).sort_values(["lg", "team", "date"]).reset_index(drop=True)
 
 
+LAST_TEAM_DATES: dict = {}
 OTHER_GAMES: pd.DataFrame | None = None   # (lg, team, date) of cup / European games, set by run.py
 
 
@@ -256,6 +257,8 @@ def form(hist: pd.DataFrame, fixtures: pd.DataFrame | None = None):
     out["rest"] = (t.date - g.date.shift(1)).dt.days.clip(upper=21).values
     # all competitions (league + cups + Europe): true rest days and games in the 14 days before
     allx = _all_dates(t)
+    global LAST_TEAM_DATES
+    LAST_TEAM_DATES = {k: g.date.values for k, g in t.groupby(["lg", "team"])}
     out["rest"], out["g14"] = _rest_g14(t.lg.values, t.team.values, t.date.values, allx, out["rest"].values)
     past = out
     fx = None
