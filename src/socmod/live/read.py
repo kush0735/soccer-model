@@ -142,19 +142,21 @@ def build(p: dict, slots: dict, sh: dict, sa: dict) -> dict:
             flags.append(f"{F} are favourites despite {int(pts_f)} points from their last five.")
         if luck_f >= 1.5:
             flags.append(f"{F}'s recent results are better than their chances: some of that form may not last.")
-        if "rest" in sf and "rest" in so and so["rest"] - sf["rest"] >= 2 and sf["rest"] <= 4:
+        # schedule: a normal European week (4 games in 14 days, 3-4 days' rest) is priced in; only flag the extremes
+        tired = "rest" in sf and "rest" in so and so["rest"] - sf["rest"] >= 3 and sf["rest"] <= 3
+        if tired:
             flags.append(f"{F} have {so['rest'] - sf['rest']} fewer days' rest ({sf['last_comp']} {sf['rest']} days ago).")
-        if sf.get("g14", 0) >= 4:
+        if sf.get("g14", 0) >= 5:
             flags.append(f"{F} are playing their {_ord(sf['g14'] + 1)} game in about two weeks.")
-        if "next_comp" in sf and sf["next_in"] <= 3:
+        if "next_comp" in sf and sf["next_in"] <= 3 and sf["next_comp"] in ("Champions League", "Europa League", "Conference League"):
             flags.append(f"{F} have {sf['next_comp']} in {sf['next_in']} days: possible rotation.")
         if probs[fav] <= mk[fav] - 0.04:
             flags.append(f"The model gives {F} {round((mk[fav] - probs[fav]) * 100)} points less than the market does.")
-    verdict = "No trap signs" if not flags else "One caution" if len(flags) == 1 else "Possible trap"
+    verdict = "No trap signs" if not flags else "Possible trap" if len(flags) >= 3 else "One caution" if len(flags) == 1 else "Some caution"
 
     # ---------- headline
     top = max(probs, key=lambda k: probs[k] or 0)
-    if fav and flags and len(flags) >= 2:
+    if fav and len(flags) >= 3:
         head = f"{nm[fav]} are favourites, but {len(flags)} warning signs point to a tighter game than the price says."
     elif str(p.get("tier", "")).startswith("NO"):
         head = f"No clear winner: {p.get('winner_call', '').replace('No clear winner · ', '')} is the safer read."
