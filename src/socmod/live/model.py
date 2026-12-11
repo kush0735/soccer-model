@@ -393,6 +393,38 @@ def train(hist: pd.DataFrame, out_dir: Path = ARTIFACTS) -> dict:
     rep["dev_market_close"] = dev(yy[ok], mk[ok])
     mo = np.r_[vd.open_lh.values, vd.open_la.values]; ok2 = np.isfinite(mo)
     rep["dev_market_open"] = dev(yy[ok2], mo[ok2])
+    # Fatigue test: how much worse the holdout gets when rest / games-in-14-days are shuffled across rows
+    # (permutation importance). Near zero = the model gets nothing from fatigue beyond what it already knows.
+    try:
+        fat = [c for c in ("rest_own", "rest_opp", "g14_own", "g14_opp") if c in feats]
+        if fat:
+            rng = np.random.default_rng(7)
+            vp = va[feats].copy()
+            base_dev = rep["dev_ml"]
+            perm = []
+            for _ in range(3):
+                for c in fat:
+                    vp[c] = rng.permutation(va[c].values)
+                perm.append(dev(va.y.values, np.exp(b.predict(vp, num_iteration=best, raw_score=True) + base(va))) - base_dev)
+                vp = va[feats].copy()
+            gain = dict(zip(feats, b.feature_importance("gain", iteration=best)))
+            tot = sum(gain.values()) or 1.0
+            g14 = va.get("g14_own")
+            euro = (g14 >= 4) if g14 is not None else None
+            mu_all = np.exp(b.predict(va[feats], num_iteration=best, raw_score=True) + base(va))
+            vp2 = va[feats].copy()
+            if euro is not None and euro.any():   # same rows with "fresh legs" (7 days' rest, 2 games in 14): how much would goals change?
+                vp2.loc[euro.values, [c for c in ("rest_own",) if c in feats]] = 7
+                vp2.loc[euro.values, [c for c in ("g14_own",) if c in feats]] = 2
+                mu_fresh = np.exp(b.predict(vp2, num_iteration=best, raw_score=True) + base(va))
+                fresh_eff = float(np.mean(mu_all[euro.values] / mu_fresh[euro.values]) - 1)
+            else:
+                fresh_eff = None
+            rep["fatigue"] = {"dev_worse_when_shuffled": float(np.mean(perm)), "gain_share": float(sum(gain.get(c, 0) for c in fat) / tot),
+                              "busy_rows": int(euro.sum()) if euro is not None else 0, "busy_goal_effect": fresh_eff,
+                              "g14_coverage": float(va["g14_own"].notna().mean()) if "g14_own" in va else 0.0}
+    except Exception as e:   # a report only; never block training
+        rep["fatigue_error"] = str(e)[:200]
     # Dixon-Coles rho fitted on the holdout: how much to correct 0-0 / 1-0 / 0-1 / 1-1 given the model's own goals
     mu_va = np.exp(b.predict(va[feats], num_iteration=best, raw_score=True) + base(va))
     pv = pd.DataFrame({"mid": va.index, "side": va.side.values, "mu": mu_va, "y": va.y.values})

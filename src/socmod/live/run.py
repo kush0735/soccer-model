@@ -433,6 +433,13 @@ def main(argv=None):
         except Exception as e:
             status["ML retrain failed"] = str(e)[:120]
             log.error(scrub(traceback.format_exc()))
+    if meta and meta.get("report", {}).get("fatigue"):
+        ft = meta["report"]["fatigue"]
+        eff = ft.get("busy_goal_effect")
+        status["Fatigue test"] = (f"shuffling rest + games-in-14-days worsens holdout deviance by {ft['dev_worse_when_shuffled']:+.5f} · "
+                                  f"{ft['gain_share']:.1%} of the model's gain"
+                                  + (f" · teams with 4+ games in 14 days score {eff:+.1%} vs fresh legs ({ft['busy_rows']} rows)" if eff is not None else "")
+                                  + f" · cup/Europe coverage {ft.get('g14_coverage', 0):.0%} of holdout rows")
     if meta and getattr(S, "rho_auto", False) and meta.get("rho") is not None:
         S.rho = float(meta["rho"])
         rp_ = meta["report"]
