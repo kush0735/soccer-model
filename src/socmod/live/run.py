@@ -417,6 +417,14 @@ def main(argv=None):
     age_days = (now - pd.Timestamp(meta["trained"])).days if meta else 999
     need_train = a.train or meta is None or age_days >= 7
     hist = load_history(S, status, train=need_train)
+    # cup and European games, so rest days and fixture congestion count every competition
+    try:
+        from .sources import espn_other
+        known0 = {lg: sorted(set(g.home) | set(g.away)) for lg, g in hist.groupby("lg")}
+        M.OTHER_GAMES, status["Cups and Europe"] = espn_other.load(known0, max_new=1500 if need_train else 450)
+    except Exception as e:
+        M.OTHER_GAMES = None
+        status["Cups and Europe"] = f"failed: {str(e)[:120]}"
     if need_train:
         try:
             meta = M.train(hist)

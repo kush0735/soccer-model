@@ -216,6 +216,33 @@ def _team_rows(hist: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([H, A]).sort_values(["lg", "team", "date"]).reset_index(drop=True)
 
 
+OTHER_GAMES: pd.DataFrame | None = None   # (lg, team, date) of cup / European games, set by run.py
+
+
+def _all_dates(t: pd.DataFrame) -> dict:
+    """team -> sorted array of every match date we know (league + other competitions)."""
+    parts = [t[["lg", "team", "date"]]]
+    if OTHER_GAMES is not None and len(OTHER_GAMES):
+        parts.append(OTHER_GAMES[["lg", "team", "date"]])
+    a = pd.concat(parts, ignore_index=True)
+    a["date"] = pd.to_datetime(a.date, utc=True).dt.tz_localize(None).dt.normalize()
+    return {k: np.unique(g.date.values.astype("datetime64[D]")) for k, g in a.groupby(["lg", "team"])}
+
+
+def _rest_g14(lgs, teams, dates, allx, fallback):
+    """Days since the previous match in any competition (cap 21) and matches in the previous 14 days."""
+    rest, g14 = np.array(fallback, float).copy(), np.full(len(dates), np.nan)
+    for i, (lg, tm, d) in enumerate(zip(lgs, teams, np.asarray(dates).astype("datetime64[D]"))):
+        arr = allx.get((lg, tm))
+        if arr is None or not len(arr):
+            continue
+        j = np.searchsorted(arr, d, side="left")   # matches strictly before this date
+        if j > 0:
+            rest[i] = min(21, int((d - arr[j - 1]).astype(int)))
+        g14[i] = j - np.searchsorted(arr, d - np.timedelta64(14, "D"), side="left")
+    return rest, g14
+
+
 def form(hist: pd.DataFrame, fixtures: pd.DataFrame | None = None):
     """Rolling means over the last 6 and 12 games (before the game) and rest days."""
     t = _team_rows(hist)
@@ -227,6 +254,9 @@ def form(hist: pd.DataFrame, fixtures: pd.DataFrame | None = None):
         for n in (6, 12):
             out[f"{c}_r{n}"] = grp.transform(lambda s: s.rolling(n, min_periods=2).mean()).values
     out["rest"] = (t.date - g.date.shift(1)).dt.days.clip(upper=21).values
+    # all competitions (league + cups + Europe): true rest days and games in the 14 days before
+    allx = _all_dates(t)
+    out["rest"], out["g14"] = _rest_g14(t.lg.values, t.team.values, t.date.values, allx, out["rest"].values)
     past = out
     fx = None
     if fixtures is not None and len(fixtures):
@@ -249,6 +279,9 @@ def form(hist: pd.DataFrame, fixtures: pd.DataFrame | None = None):
                         rec[f"{side}_{k}"] = v
                 ko = pd.Timestamp(f.kickoff).tz_convert(None) if pd.Timestamp(f.kickoff).tzinfo else pd.Timestamp(f.kickoff)
                 rec[f"{side}_rest"] = min(21, (ko.normalize() - r["last_date"]).days) if "last_date" in r else np.nan
+                ko_d = np.datetime64(ko.normalize())
+                rs, g14 = _rest_g14(np.array([f.lg]), np.array([team]), np.array([ko_d]), allx, np.array([rec[f"{side}_rest"]], float))
+                rec[f"{side}_rest"], rec[f"{side}_g14"] = float(rs[0]), float(g14[0])
             recs.append(rec)
         fx = pd.DataFrame(recs).set_index("idx")
     return past, fx
@@ -275,6 +308,7 @@ def _team_view(df: pd.DataFrame) -> pd.DataFrame:
             for n in (6, 12):
                 r[f"own_{c}{n}"] = df.get(f"{side}_{c}_r{n}"); r[f"opp_{c}{n}"] = df.get(f"{opp}_{c}_r{n}")
         r["rest_own"] = df.get(f"{side}_rest"); r["rest_opp"] = df.get(f"{opp}_rest")
+        r["g14_own"] = df.get(f"{side}_g14"); r["g14_opp"] = df.get(f"{opp}_g14")
         r["lg"] = df["lg"].map(LG_CODE).astype(float)
         r["month"] = pd.to_datetime(df["date"]).dt.month.astype(float) if "date" in df else np.nan
         r["side"] = side
