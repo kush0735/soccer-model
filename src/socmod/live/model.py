@@ -349,6 +349,22 @@ def _poisson_ab(lm, y, iters=30):
     return float(a), float(b)
 
 
+EDGES = [(0, 2.3), (2.3, 2.6), (2.6, 2.9), (2.9, 3.2), (3.2, 99)]
+PRIOR = 40   # games of shrinkage toward no correction in each range
+
+
+def range_adjust(lh, la, gc: dict | None):
+    """Apply the per-range goals factor fitted at training (both teams scaled, so the match total moves)."""
+    if not gc or not gc.get("range_use"):
+        return lh, la
+    lh, la = np.asarray(lh, float), np.asarray(la, float)
+    t = lh + la
+    f = np.ones_like(t)
+    for (lo, hi), fv in zip(gc["range_edges"], gc["range_factors"]):
+        f = np.where((t >= lo) & (t < hi), fv, f)
+    return lh * f, la * f
+
+
 def goal_calibration(mu, y, dates, mids, sides, dev, rho=-0.06) -> dict:
     """Checks the holdout for goal bias and fits a correction (log mu' = a + b log mu). The correction is used only if
     it improves Poisson deviance out of sample: fit on the first half of the holdout, test on the second, and back."""
@@ -374,7 +390,36 @@ def goal_calibration(mu, y, dates, mids, sides, dev, rho=-0.06) -> dict:
             buckets.append({"range": f"{lo:g}-{hi:g}" if hi < 99 else f"{lo:g}+", "games": int(m.sum()), "pred_goals": round(float(tot_p[m].mean()), 3),
                             "actual_goals": round(float(tot_y[m].mean()), 3), "pred_over25": round(float(po[m].mean()), 3),
                             "actual_over25": round(float((tot_y[m] > 2.5).mean()), 3)})
-    return {"a": a, "b": b, "cv_gain": float(gain / 2), "use": bool(gain > 0), "games": int(len(pv)),
+    # range correction: one goals factor per expected-total range, shrunk toward 1, tested out of sample the same way
+    yh, ya = pv[("y", "h")].values, pv[("y", "a")].values
+    def fit_f(idx):
+        out = []
+        for lo, hi in EDGES:
+            m = idx & (tot_p >= lo) & (tot_p < hi)
+            k = PRIOR
+            out.append(float((tot_y[m].sum() + k * 2.7) / (tot_p[m].sum() + k * 2.7)) if m.any() else 1.0)
+        return out
+    def apply_f(fs, lhx, lax):
+        t = lhx + lax
+        f_ = np.ones_like(t)
+        for (lo, hi), fv in zip(EDGES, fs):
+            f_ = np.where((t >= lo) & (t < hi), fv, f_)
+        return lhx * f_, lax * f_
+    pdates = pd.Series(dict(zip(mids, dates))).reindex(pv.index).values
+    o2 = np.argsort(pdates)
+    half = np.zeros(len(pv), bool); half[o2[: len(o2) // 2]] = True
+    rgain = 0.0
+    for fit_m in (half, ~half):
+        fs = fit_f(fit_m)
+        te = ~fit_m
+        nh, na = apply_f(fs, lh[te], la[te])
+        rgain += dev(np.r_[yh[te], ya[te]], np.r_[lh[te], la[te]]) - dev(np.r_[yh[te], ya[te]], np.r_[nh, na])
+    factors = fit_f(np.ones(len(pv), bool))
+    # use whichever correction helps more out of sample (or neither)
+    use_lin = gain > 0 and gain >= rgain
+    use_rng = rgain > 0 and rgain > gain
+    return {"a": a, "b": b, "cv_gain": float(gain / 2), "use": bool(use_lin), "games": int(len(pv)),
+            "range_factors": factors, "range_edges": EDGES, "range_cv_gain": float(rgain / 2), "range_use": bool(use_rng),
             "pred_goals": round(float(tot_p.mean()), 3), "actual_goals": round(float(tot_y.mean()), 3),
             "pred_over25": round(float(po.mean()), 3), "actual_over25": round(float((tot_y > 2.5).mean()), 3), "buckets": buckets}
 
@@ -473,11 +518,32 @@ def train(hist: pd.DataFrame, out_dir: Path = ARTIFACTS) -> dict:
     # ---- goals calibration: is the model too high (or low) on goals, overall or in high/low-scoring games?
     try:
         rep["goal_calib"] = goal_calibration(mu_va, va.y.values, va.date.values, va.index.values, va.side.values, dev)
+        vm = d[d.date >= cut]
+        okm = np.isfinite(vm.close_lh.values) & np.isfinite(vm.close_la.values)
+        if okm.sum() >= 300:
+            from ..core import over_wl, score_mat
+            mt = (vm.close_lh + vm.close_la).values[okm]; yt = (vm.hg + vm.ag).values[okm].astype(float)
+            pom = over_wl(score_mat(vm.close_lh.values[okm], vm.close_la.values[okm], -0.06), np.full(okm.sum(), 2.5))[0]
+            mb = []
+            for lo, hi in EDGES:
+                m = (mt >= lo) & (mt < hi)
+                if m.sum() >= 30:
+                    mb.append({"range": f"{lo:g}-{hi:g}" if hi < 99 else f"{lo:g}+", "games": int(m.sum()), "pred_goals": round(float(mt[m].mean()), 3),
+                               "actual_goals": round(float(yt[m].mean()), 3), "pred_over25": round(float(pom[m].mean()), 3), "actual_over25": round(float((yt[m] > 2.5).mean()), 3)})
+            rep["goal_calib"]["market_buckets"] = mb
     except Exception as e:
         rep["goal_calib_error"] = str(e)[:200]
     if rep.get("goal_calib", {}).get("use"):
         gc = rep["goal_calib"]
         mu_va = np.exp(gc["a"] + gc["b"] * np.log(mu_va))   # rho is then fitted on calibrated goals
+    elif rep.get("goal_calib", {}).get("range_use"):
+        gc = rep["goal_calib"]
+        pvx = pd.DataFrame({"mid": va.index, "side": va.side.values, "mu": mu_va})
+        tot = pvx.groupby("mid").mu.transform("sum").values
+        fct = np.ones_like(tot)
+        for (lo, hi), fv in zip(gc["range_edges"], gc["range_factors"]):
+            fct = np.where((tot >= lo) & (tot < hi), fv, fct)
+        mu_va = mu_va * fct
     pv = pd.DataFrame({"mid": va.index, "side": va.side.values, "mu": mu_va, "y": va.y.values})
     pv = pv.pivot_table(index="mid", columns="side", values=["mu", "y"], aggfunc="first").dropna()
     if len(pv) >= 300:
@@ -491,7 +557,7 @@ def train(hist: pd.DataFrame, out_dir: Path = ARTIFACTS) -> dict:
     full.save_model(str(out_dir / "goals_lgb.txt"))
     imp = dict(zip(feats, full.feature_importance("gain").round(1).tolist()))
     meta = {"trained": pd.Timestamp.utcnow().isoformat(), "features": feats, "report": rep, "rho": rho,
-            "goal_calib": {k: rep["goal_calib"][k] for k in ("a", "b", "use")} if rep.get("goal_calib") else None,
+            "goal_calib": {k: rep["goal_calib"][k] for k in ("a", "b", "use", "range_factors", "range_edges", "range_use")} if rep.get("goal_calib") else None,
             "importance": dict(sorted(imp.items(), key=lambda kv: -kv[1])[:25])}
     (out_dir / "goals_lgb.json").write_text(json.dumps(meta, indent=1))
     return meta
@@ -533,7 +599,8 @@ def project(hist: pd.DataFrame, fixtures: pd.DataFrame, now: pd.Timestamp, boost
         if gc.get("use"):   # fitted at training: corrects any lean too high / too low on goals
             pred = np.exp(gc["a"] + gc["b"] * np.log(pred))
         n = len(fx)
-        fx["ml_lh"] = pred[:n]; fx["ml_la"] = pred[n:]
+        lh_, la_ = range_adjust(pred[:n], pred[n:], gc)
+        fx["ml_lh"] = lh_; fx["ml_la"] = la_
     use_ml = fx.ml_lh.notna() & fx.mr_lh.notna()
     fx["lh"] = np.where(use_ml, fx.ml_lh, fx.blend_lh)
     fx["la"] = np.where(use_ml, fx.ml_la, fx.blend_la)

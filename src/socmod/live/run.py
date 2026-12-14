@@ -436,8 +436,10 @@ def main(argv=None):
         gc = meta["report"]["goal_calib"]
         status["Goals check"] = (f"{gc['games']} holdout games: model {gc['pred_goals']:.2f} goals/game vs actual {gc['actual_goals']:.2f}; "
                                  f"over 2.5 predicted {gc['pred_over25']:.1%} vs actual {gc['actual_over25']:.1%} · correction "
-                                 + (f"ON (log goals x{gc['b']:.3f} {gc['a']:+.3f})" if gc["use"] else "off (did not improve out of sample)")
-                                 + " · by expected goals: " + "; ".join(f"{x['range']}: {x['pred_goals']:.2f} vs {x['actual_goals']:.2f}, o2.5 {x['pred_over25']:.0%} vs {x['actual_over25']:.0%} ({x['games']})" for x in gc["buckets"]))
+                                 + (f"ON (log goals x{gc['b']:.3f} {gc['a']:+.3f})" if gc["use"] else
+                                    f"by range ON (x{', x'.join(f'{v:.3f}' for v in gc['range_factors'])})" if gc.get("range_use") else "off (did not improve out of sample)")
+                                 + " · by expected goals: " + "; ".join(f"{x['range']}: {x['pred_goals']:.2f} vs {x['actual_goals']:.2f}, o2.5 {x['pred_over25']:.0%} vs {x['actual_over25']:.0%} ({x['games']})" for x in gc["buckets"])
+                                 + (" · Pinnacle close: " + "; ".join(f"{x['range']}: {x['pred_goals']:.2f} vs {x['actual_goals']:.2f}, o2.5 {x['pred_over25']:.0%} vs {x['actual_over25']:.0%} ({x['games']})" for x in gc.get("market_buckets", [])) if gc.get("market_buckets") else ""))
     if meta and meta.get("report", {}).get("fatigue"):
         ft = meta["report"]["fatigue"]
         eff = ft.get("busy_goal_effect")
