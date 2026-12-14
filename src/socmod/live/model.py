@@ -336,6 +336,49 @@ def _feature_cols(tv: pd.DataFrame):
     return [c for c in tv.columns if c not in ("side", "y")]
 
 
+def _poisson_ab(lm, y, iters=30):
+    """Poisson regression y ~ exp(a + b*log(mu)) (IRLS). b < 1 = predictions too spread out."""
+    a, b = 0.0, 1.0
+    X = np.c_[np.ones_like(lm), lm]
+    for _ in range(iters):
+        eta = a + b * lm
+        m = np.exp(eta)
+        z = eta + (y - m) / m
+        XtW = X.T * m
+        a, b = np.linalg.solve(XtW @ X, XtW @ z)
+    return float(a), float(b)
+
+
+def goal_calibration(mu, y, dates, mids, sides, dev, rho=-0.06) -> dict:
+    """Checks the holdout for goal bias and fits a correction (log mu' = a + b log mu). The correction is used only if
+    it improves Poisson deviance out of sample: fit on the first half of the holdout, test on the second, and back."""
+    mu, y = np.asarray(mu, float), np.asarray(y, float)
+    lm = np.log(np.clip(mu, 1e-6, None))
+    order = np.argsort(np.asarray(dates))
+    h = len(order) // 2
+    gain = 0.0
+    for fi, te in ((order[:h], order[h:]), (order[h:], order[:h])):
+        a_, b_ = _poisson_ab(lm[fi], y[fi])
+        gain += dev(y[te], mu[te]) - dev(y[te], np.exp(a_ + b_ * lm[te]))
+    a, b = _poisson_ab(lm, y)
+    # match level: predicted total goals and over 2.5 vs what happened, by how many goals the model expected
+    pv = pd.DataFrame({"mid": mids, "side": sides, "mu": mu, "y": y}).pivot_table(index="mid", columns="side", values=["mu", "y"], aggfunc="first").dropna()
+    lh, la = pv[("mu", "h")].values, pv[("mu", "a")].values
+    tot_p, tot_y = lh + la, pv[("y", "h")].values + pv[("y", "a")].values
+    from ..core import over_wl, score_mat
+    po = over_wl(score_mat(lh, la, rho), np.full(len(lh), 2.5))[0]
+    buckets = []
+    for lo, hi in ((0, 2.3), (2.3, 2.6), (2.6, 2.9), (2.9, 3.2), (3.2, 99)):
+        m = (tot_p >= lo) & (tot_p < hi)
+        if m.sum() >= 30:
+            buckets.append({"range": f"{lo:g}-{hi:g}" if hi < 99 else f"{lo:g}+", "games": int(m.sum()), "pred_goals": round(float(tot_p[m].mean()), 3),
+                            "actual_goals": round(float(tot_y[m].mean()), 3), "pred_over25": round(float(po[m].mean()), 3),
+                            "actual_over25": round(float((tot_y[m] > 2.5).mean()), 3)})
+    return {"a": a, "b": b, "cv_gain": float(gain / 2), "use": bool(gain > 0), "games": int(len(pv)),
+            "pred_goals": round(float(tot_p.mean()), 3), "actual_goals": round(float(tot_y.mean()), 3),
+            "pred_over25": round(float(po.mean()), 3), "actual_over25": round(float((tot_y > 2.5).mean()), 3), "buckets": buckets}
+
+
 def fit_rho(lh, la, hg, ag, grid=np.round(np.arange(-0.25, 0.1001, 0.005), 3)) -> tuple[float, dict]:
     """Maximum-likelihood Dixon-Coles rho for given expected goals and actual scores. The DC factor keeps each
     game's probabilities summing to one, so only the low-score correction term depends on rho."""
@@ -427,6 +470,14 @@ def train(hist: pd.DataFrame, out_dir: Path = ARTIFACTS) -> dict:
         rep["fatigue_error"] = str(e)[:200]
     # Dixon-Coles rho fitted on the holdout: how much to correct 0-0 / 1-0 / 0-1 / 1-1 given the model's own goals
     mu_va = np.exp(b.predict(va[feats], num_iteration=best, raw_score=True) + base(va))
+    # ---- goals calibration: is the model too high (or low) on goals, overall or in high/low-scoring games?
+    try:
+        rep["goal_calib"] = goal_calibration(mu_va, va.y.values, va.date.values, va.index.values, va.side.values, dev)
+    except Exception as e:
+        rep["goal_calib_error"] = str(e)[:200]
+    if rep.get("goal_calib", {}).get("use"):
+        gc = rep["goal_calib"]
+        mu_va = np.exp(gc["a"] + gc["b"] * np.log(mu_va))   # rho is then fitted on calibrated goals
     pv = pd.DataFrame({"mid": va.index, "side": va.side.values, "mu": mu_va, "y": va.y.values})
     pv = pv.pivot_table(index="mid", columns="side", values=["mu", "y"], aggfunc="first").dropna()
     if len(pv) >= 300:
@@ -440,6 +491,7 @@ def train(hist: pd.DataFrame, out_dir: Path = ARTIFACTS) -> dict:
     full.save_model(str(out_dir / "goals_lgb.txt"))
     imp = dict(zip(feats, full.feature_importance("gain").round(1).tolist()))
     meta = {"trained": pd.Timestamp.utcnow().isoformat(), "features": feats, "report": rep, "rho": rho,
+            "goal_calib": {k: rep["goal_calib"][k] for k in ("a", "b", "use")} if rep.get("goal_calib") else None,
             "importance": dict(sorted(imp.items(), key=lambda kv: -kv[1])[:25])}
     (out_dir / "goals_lgb.json").write_text(json.dumps(meta, indent=1))
     return meta
@@ -477,6 +529,9 @@ def project(hist: pd.DataFrame, fixtures: pd.DataFrame, now: pd.Timestamp, boost
         tv = _team_view(fx)
         X = tv.reindex(columns=meta["features"]).astype(float)
         pred = np.exp(booster.predict(X, raw_score=True) + np.log(X["mr_own"].values))
+        gc = meta.get("goal_calib") or {}
+        if gc.get("use"):   # fitted at training: corrects any lean too high / too low on goals
+            pred = np.exp(gc["a"] + gc["b"] * np.log(pred))
         n = len(fx)
         fx["ml_lh"] = pred[:n]; fx["ml_la"] = pred[n:]
     use_ml = fx.ml_lh.notna() & fx.mr_lh.notna()

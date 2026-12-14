@@ -432,6 +432,12 @@ def main(argv=None):
         except Exception as e:
             status["ML retrain failed"] = str(e)[:120]
             log.error(scrub(traceback.format_exc()))
+    if meta and meta.get("report", {}).get("goal_calib"):
+        gc = meta["report"]["goal_calib"]
+        status["Goals check"] = (f"{gc['games']} holdout games: model {gc['pred_goals']:.2f} goals/game vs actual {gc['actual_goals']:.2f}; "
+                                 f"over 2.5 predicted {gc['pred_over25']:.1%} vs actual {gc['actual_over25']:.1%} · correction "
+                                 + (f"ON (log goals x{gc['b']:.3f} {gc['a']:+.3f})" if gc["use"] else "off (did not improve out of sample)")
+                                 + " · by expected goals: " + "; ".join(f"{x['range']}: {x['pred_goals']:.2f} vs {x['actual_goals']:.2f}, o2.5 {x['pred_over25']:.0%} vs {x['actual_over25']:.0%} ({x['games']})" for x in gc["buckets"]))
     if meta and meta.get("report", {}).get("fatigue"):
         ft = meta["report"]["fatigue"]
         eff = ft.get("busy_goal_effect")
