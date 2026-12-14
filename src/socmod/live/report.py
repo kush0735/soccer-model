@@ -206,7 +206,7 @@ def proj_results(log, stamp):
     g = log[log.status == "GRADED"].copy()
     op = log[log.status == "OPEN"]
     g["ok"] = num(g.winner_ok)
-    p.title("🎯 MODEL REPORT CARD (Python)", f"Updated {stamp} · The winner call is judged by confidence tier: a 36/34/30 game is a NO CLEAR call and does not count as a miss. "
+    p.title("🎯 MODEL REPORT CARD (Python)", f"Updated {stamp} · The winner call is judged as made: on NO CLEAR games it is the double chance (team or draw). "
                                             "Spread and total calls use half lines from 12/7 (older quarter lines: half wins count as right, pushes skipped).")
     tiers = {}
     for t in ("STRONG", "LEAN", "NO CLEAR WINNER"):
@@ -258,7 +258,7 @@ def proj_results(log, stamp):
              dict(h="MODEL GAVE", key="mg", align="CENTER"), dict(h="PINNACLE GAVE", key="kg", align="CENTER")]
     rows = []
     for _, r in g.sort_values("kickoff_iso", ascending=False).head(150).iterrows():
-        ok = int(num(r.winner_ok)) == 1 if r.tier != "NO CLEAR WINNER" else None
+        ok = int(num(r.winner_ok)) == 1
         rows.append(dict(ko=r.kickoff_et, lg=r.lg, m=f"{r.home} vs {r.away}", wc=r.winner_call, t=str(r.tier).replace("NO CLEAR WINNER", "NO CLEAR"), _t=r.tier,
                          fs=f"{r.hg} – {r.ag}", ok="✅" if ok else ("❌" if ok is False else "—"), _ok=ok,
                          ah=r.ah_call or "—", ahr=_res_txt(r.ah_result), _ahr=_ok(r.ah_result), tc=r.tot_call or "—", tr=_res_txt(r.tot_result), _tr=_ok(r.tot_result),

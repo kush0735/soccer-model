@@ -343,8 +343,7 @@ def grade(proj: pd.DataFrame, pk: pd.DataFrame, val: pd.DataFrame, get, now: pd.
             if kind == "proj":
                 res = "H" if hg > ag else "D" if hg == ag else "A"
                 df.at[i, "hg"], df.at[i, "ag"], df.at[i, "result"] = hg, ag, res
-                wi = int(float(r["win_idx"]))
-                df.at[i, "winner_ok"] = int("HDA"[wi] == res)
+                df.at[i, "winner_ok"] = winner_ok(r, res)
                 if r["ah_side"]:
                     mg = hg - ag + float(r["ah_line"])
                     df.at[i, "ah_result"] = line_result(mg if r["ah_side"] == "home" else -mg)
@@ -539,6 +538,9 @@ def main(argv=None):
     n_graded = grade(proj_log, pick_log, val_log, get, now, S.rho)
     _clv(pick_log, store, known, S.rho, now)
     _close_proj(proj_log, store, known, S.rho, now)
+    fixed = _regrade_winners(proj_log)
+    if fixed:
+        status["Re-graded winner calls"] = f"{fixed} (double chance now counts the draw)"
     status["Graded this run"] = n_graded
     pick_log = pick_log.drop(columns=["_key"])
     _write_log(book, "_Projections Log", proj_log)
@@ -663,6 +665,27 @@ def _match_reads(proj_log, mi_last, rows_out) -> list[dict]:
         except Exception as e:
             log.warning("match read %s: %s", gid, e)
     return out
+
+
+def winner_ok(r, res: str) -> int:
+    """Was the winner call right? STRONG / LEAN: the named result. No clear winner: the double chance
+    ("Napoli or draw"), so a draw or that side winning both count."""
+    if str(r.get("tier", "")).startswith("NO CLEAR"):
+        side = "H" if f"{r['home']} or draw" in str(r.get("winner_call", "")) else "A"
+        return int(res in (side, "D"))
+    return int("HDA"[int(float(r["win_idx"]))] == res)
+
+
+def _regrade_winners(proj_log) -> int:
+    """Re-apply winner_ok to every graded game (fixes games graded before the double-chance rule)."""
+    n = 0
+    for i, r in proj_log.iterrows():
+        if r.get("status") == "GRADED" and r.get("result") in ("H", "D", "A"):
+            ok = winner_ok(r, r["result"])
+            if str(r.get("winner_ok")) not in (str(ok), f"{ok}.0"):
+                proj_log.at[i, "winner_ok"] = ok
+                n += 1
+    return n
 
 
 def _close_proj(proj_log, store, known, rho, now):
