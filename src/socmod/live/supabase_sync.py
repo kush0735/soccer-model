@@ -182,6 +182,44 @@ def apply_settings(S) -> str:
     return f"app settings: {', '.join(k for k in used if k != 'sgo_key') + (' + odds key' if 'sgo_key' in used else '') or 'same as Sheet'}" + (f" · seeded {len(seed)}" if seed else "")
 
 
+def _targets(new: list[dict], proj_log) -> str:
+    """Upsert today's targets (a target locks at kickoff) and grade open ones from final scores."""
+    from .target import grade
+    now = pd.Timestamp.now(tz="UTC")
+    r = requests.get(f"{URL}/rest/v1/targets", headers=_headers(), timeout=30,
+                     params={"select": "game_id,kickoff,status,market,side,line,price_dec,logged_at", "or": f"(status.eq.OPEN,kickoff.gte.\"{(now - pd.Timedelta(days=2)).isoformat()}\")", "limit": "5000"})
+    if r.status_code >= 300:
+        raise RuntimeError(f"targets read: HTTP {r.status_code} {r.text[:160]}")
+    have = {o["game_id"]: o for o in r.json()}
+    up = []
+    for t in new:
+        h = have.get(t["game_id"])
+        if h and pd.Timestamp(h["kickoff"]) <= now:
+            continue   # locked at kickoff
+        if pd.Timestamp(t["kickoff"]) <= now:
+            continue
+        row = {k: _clean(v) for k, v in t.items()}
+        row.update(status="OPEN", updated_at=now.isoformat(), logged_at=(h or {}).get("logged_at") or now.isoformat())
+        up.append(row)
+    n_up = _upsert("targets", up, "game_id") if up else 0
+    # grading
+    gl = {}
+    if len(proj_log):
+        g = proj_log[proj_log.status == "GRADED"]
+        gl = {r.game_id: (int(float(r.hg)), int(float(r.ag))) for r in g.itertuples() if str(r.hg) not in ("", "nan")}
+    gr = []
+    for gid, h in have.items():
+        if h["status"] == "OPEN" and gid in gl:
+            res, units = grade(h, *gl[gid])
+            gr.append(dict(game_id=gid, status="GRADED", hg=gl[gid][0], ag=gl[gid][1], result=res, units=units, updated_at=now.isoformat()))
+    for row in gr:   # PATCH so other columns stay as they were
+        rr = requests.patch(f"{URL}/rest/v1/targets", headers=_headers({"Prefer": "return=minimal"}), params={"game_id": f"eq.{row['game_id']}"},
+                            data=json.dumps({k: v for k, v in row.items() if k != "game_id"}), timeout=30)
+        if rr.status_code >= 300:
+            raise RuntimeError(f"targets grade: HTTP {rr.status_code} {rr.text[:160]}")
+    return f"{n_up} set · {len(gr)} graded"
+
+
 def _headers(extra: dict | None = None) -> dict:
     h = {"apikey": KEY, "Content-Type": "application/json"}
     if not KEY.startswith("sb_"):
@@ -213,7 +251,7 @@ def _odds_moves(rows: list[dict]) -> int:
 
 
 def sync(proj_log, pick_log, val_log, status: dict, n_games: int, seconds: float, mi_last: dict | None,
-         odds_hist: list[dict] | None = None, rho: float | None = None, reads: list[dict] | None = None) -> str:
+         odds_hist: list[dict] | None = None, rho: float | None = None, reads: list[dict] | None = None, targets: list[dict] | None = None) -> str:
     """Returns a status line for the Settings tab."""
     if not enabled():
         return "not set up (add SUPABASE_URL and SUPABASE_SERVICE_KEY secrets)"
@@ -235,6 +273,10 @@ def sync(proj_log, pick_log, val_log, status: dict, n_games: int, seconds: float
          "value_bets": _upsert("value_bets", vb, "key")}
     if reads:
         n["match_reads"] = _upsert("match_reads", reads, "game_id")
+    try:
+        n["targets"] = _targets(targets or [], proj_log)
+    except Exception as e:
+        n["targets"] = f"failed {str(e)[:80]}"
     try:
         n["odds moves"] = _odds_moves(odds_hist or [])
     except Exception as e:   # price history is nice-to-have; never block the rest of the sync

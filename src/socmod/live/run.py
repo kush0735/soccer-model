@@ -516,9 +516,16 @@ def main(argv=None):
     proj_log = upsert(proj_log, pr, "game_id", now, PROJ_HDR)
     # for the web app: price history rows (sharp book + your books)
     my_books = {b.strip() for b in S.my_books.split(",") if b.strip()} | {"pinnacle"}
-    odds_hist = []
+    odds_hist, targets = [], []
+    from . import target as TG
     for g in rows_out:
         f = g["f"]
+        try:   # the one goals pick per game (Target card)
+            t = TG.choose(float(g["lh"]), float(g["la"]), S.rho, om.get(g["i"]), my_books, S.w_model)
+            if t:
+                targets.append(dict(game_id=f.game_id, lg=BY_FD[f.lg].code, kickoff=f.kickoff.isoformat(), home=f.home, away=f.away, **t))
+        except Exception as e:
+            log.warning("target %s: %s", f.game_id, e)
         if g["i"] in om:
             o = om[g["i"]]
             o = o[o.market.isin(["h2h", "spreads", "totals"]) & o.book.isin(my_books)]
@@ -578,7 +585,7 @@ def main(argv=None):
             reads = _match_reads(proj_log, MI_.LAST, rows_out)
             status["Match Read"] = f"{len(reads)} games"
             status["Supabase"] = SB.sync(proj_log, pick_log, val_log, status, len(up), time.time() - t0, MI_.LAST,
-                                         odds_hist=odds_hist, rho=S.rho, reads=reads)
+                                         odds_hist=odds_hist, rho=S.rho, reads=reads, targets=targets)
         except Exception as e:
             status["Supabase"] = f"failed: {str(e)[:160]}"
             log.error(scrub(traceback.format_exc()))
