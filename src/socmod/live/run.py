@@ -521,7 +521,8 @@ def main(argv=None):
     for g in rows_out:
         f = g["f"]
         try:   # the one goals pick per game (Target card)
-            t = TG.choose(float(g["lh"]), float(g["la"]), S.rho, om.get(g["i"]), my_books, S.w_model)
+            t = TG.choose(float(g["lh"]), float(g["la"]), S.rho, om.get(g["i"]), my_books, S.w_model,
+                          mk_lh=g["mk"].get("mk_lh"), mk_la=g["mk"].get("mk_la"))
             if t:
                 targets.append(dict(game_id=f.game_id, lg=BY_FD[f.lg].code, kickoff=f.kickoff.isoformat(), home=f.home, away=f.away, **t))
         except Exception as e:
