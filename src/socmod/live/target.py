@@ -13,6 +13,8 @@ from ..core import over_wl, score_mat
 from .markets import BOOK_NAMES
 
 LINES = (1.5, 2.5, 3.5)
+LOW_TOTAL = 2.3   # in games expected below this, unders hit ~11 points less often than both model and Pinnacle said
+                  # (2,029 holdout games, checked 12/14), so the Target never picks an under there
 
 
 def model_probs(lh: float, la: float, rho: float) -> dict:
@@ -60,6 +62,9 @@ def choose(lh, la, rho, odds: pd.DataFrame | None, my_books: set, w_model: float
     if not (np.isfinite(lh) and np.isfinite(la)):
         return None
     pm = model_probs(lh, la, rho)
+    no_under = lh + la < LOW_TOTAL
+    if no_under:
+        pm = {k: v for k, v in pm.items() if not (k[0] == "total" and k[1] == "under") and k != ("btts", "no", None)}
     sharp_ok = mk_lh is not None and mk_la is not None and np.isfinite(mk_lh) and np.isfinite(mk_la)
     cands = []
     if odds is not None and len(odds):
@@ -67,6 +72,8 @@ def choose(lh, la, rho, odds: pd.DataFrame | None, my_books: set, w_model: float
         pin = tot[tot.book == "pinnacle"]
         mine = tot[tot.book.isin(my_books - {"pinnacle"})]
         for (side, L), g in mine.groupby(["outcome", "point"]):
+            if no_under and side == "under":
+                continue
             key = ("total", side, float(L))
             p_mod = pm[key] if key in pm else _p_at(lh, la, rho, side, L)
             # sharp: Pinnacle no-vig at the same line
