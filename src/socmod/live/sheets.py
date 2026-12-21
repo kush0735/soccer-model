@@ -178,6 +178,34 @@ class Painter:
         self.row = r + 4
 
 
+def _retry_http(gc, tries: int = 5):
+    """Google sometimes drops a connection or answers 429/5xx: retry those with backoff instead of failing the run."""
+    import time
+    import requests
+    from gspread.exceptions import APIError
+    hc = getattr(gc, "http_client", None)
+    if hc is None or getattr(hc, "_xg_retry", False):
+        return
+    orig = hc.request
+
+    def request(*a, **k):
+        for i in range(tries):
+            try:
+                return orig(*a, **k)
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                err = e
+            except APIError as e:
+                code = getattr(getattr(e, "response", None), "status_code", 0)
+                if code not in (429, 500, 502, 503, 504):
+                    raise
+                err = e
+            time.sleep(min(30, 2 ** i * 2))
+        raise err
+
+    hc.request = request
+    hc._xg_retry = True
+
+
 class Book:
     def __init__(self, sheet_id: str = SHEET_ID):
         import gspread
@@ -189,6 +217,7 @@ class Book:
         else:
             creds = Credentials.from_service_account_file(os.environ["GOOGLE_APPLICATION_CREDENTIALS"], scopes=scopes)
         self.gc = gspread.authorize(creds)
+        _retry_http(self.gc)
         try:
             self.sh = self.gc.open_by_key(sheet_id)
         except PermissionError:
