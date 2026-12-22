@@ -98,17 +98,30 @@ def game_calls(row: pd.Series, mk: dict, S) -> dict:
     Mk = score_mat([mk["mk_lh"]], [mk["mk_la"]], rho) if np.isfinite(mk.get("mk_lh", np.nan)) else None
     # calls: spread at the half line nearest the sharp main line (the one the market prices closest to 50/50)
     L, T = mk.get("ah_line", np.nan), mk.get("tot_line", np.nan)
-    if np.isfinite(L):
-        cands = [h for h in np.arange(-3.5, 3.51, 1.0) if abs(h - L) <= 0.75 + 1e-9]
-        ref = Mk if Mk is not None else Mm
-        def bal(h):
-            w_, l_ = home_ah_wl(ref, np.array([h])); return abs(float(share(w_, l_)[0]) - 0.5)
-        L = min(cands, key=bal)
-        wk_, lk_ = home_ah_wl(ref, np.array([L])); o["ah_mk_p"] = float(share(wk_, lk_)[0]) if Mk is not None else np.nan
-        w, l = home_ah_wl(Mm, np.array([L])); s = float(share(w, l)[0])
-        side = "home" if s >= 0.5 else "away"
-        o.update(ah_line=L, ah_side=side, ah_p=s if side == "home" else 1 - s,
-                 ah_call=f"{row.home if side == 'home' else row.away} {fmt_line(L if side == 'home' else -L)}")
+    if True:   # spread call (projection only); no longer needs a posted line
+        # spread call follows the winner call's team: the most aggressive half line that team still covers more
+        # often than not (e.g. 47% to win -> "+0.5", win or draw). Never the opposite team to the winner call.
+        if tier == "NO CLEAR WINNER" or top == 1:
+            team = "home" if pH + pD >= pA + pD else "away"
+        else:
+            team = "home" if top == 0 else "away"
+        best = None
+        for tl in (-3.5, -2.5, -1.5, -0.5, 0.5, 1.5, 2.5):       # team's own line, most aggressive first
+            hl = tl if team == "home" else -tl                    # as a home line
+            w, l = home_ah_wl(Mm, np.array([hl]))
+            p = float(share(w, l)[0]) if team == "home" else 1 - float(share(w, l)[0])
+            if p >= 0.5:
+                best = (hl, p, tl)
+                break
+        if best is not None:
+            hl, p, tl = best
+            if Mk is not None:
+                wk_, lk_ = home_ah_wl(Mk, np.array([hl])); mp = float(share(wk_, lk_)[0])
+                o["ah_mk_p"] = mp if team == "home" else 1 - mp
+            else:
+                o["ah_mk_p"] = np.nan
+            o.update(ah_line=hl, ah_side=team, ah_p=p,
+                     ah_call=f"{row.home if team == 'home' else row.away} {fmt_line(tl)}")
     if np.isfinite(T):
         # half line nearest the sharp main total that the market prices closest to 50/50 (2.75 -> 2.5 or 3.5)
         refT = Mk if Mk is not None else Mm
